@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "asr-training-toolkits"
 version = "0.1.0"
 description = "Practical Vietnamese curriculum and runnable CPU labs for ASR Training Toolkits (icefall/k2/lhotse, NVIDIA NeMo, WeNet, FunASR, Hugging Face, ESPnet)."
-readme = "README.md"
+readme = "README.X.md"
 requires-python = ">=3.11"
 dependencies = [
     "matplotlib>=3.9.0",

@@ -66,7 +66,7 @@ def test_quarto_config_and_workflows() -> None:
 
 def test_no_leaks_and_mermaid_and_antislop_hygiene() -> None:
     qmds = (
-        [_ROOT / "index.qmd", _ROOT / "syllabus.qmd", _ROOT / "glossary.qmd", _ROOT / "README.md"]
+        [_ROOT / "index.qmd", _ROOT / "syllabus.qmd", _ROOT / "glossary.qmd", _ROOT / "README.X.md"]
         + sorted((_ROOT / "docs").glob("*.qmd"))
         + sorted((_ROOT / "reports").glob("*.qmd"))
     )
