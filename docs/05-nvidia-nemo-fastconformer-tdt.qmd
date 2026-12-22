@@ -14,7 +14,7 @@ subtitle: "Kiến trúc FastConformer 8× subsampling, Token-and-Duration Transd
 
 ## 1. Kiến trúc FastConformer & Parakeet TDT
 
-Khi huấn luyện ASR quy mô hàng nghìn đến hàng chục nghìn giờ trên cụm GPU NVIDIA (A100/H100), **NVIDIA NeMo** (xây trên PyTorch Lightning + Hydra) là một trong những bộ công cụ hoàn thiện nhất. Kiến trúc chủ lực hiện tại của NeMo là **FastConformer** (Rekesh et al., ASRU 2023) kết hợp bộ giải mã **TDT** (Xu et al., ICML 2023):
+Khi huấn luyện ASR quy mô hàng nghìn đến hàng chục nghìn giờ trên cụm nhiều GPU, **NVIDIA NeMo** (xây trên PyTorch Lightning + Hydra) là một trong những bộ công cụ hoàn thiện nhất. Kiến trúc chủ lực hiện tại của NeMo là **FastConformer** (Rekesh et al., ASRU 2023) kết hợp bộ giải mã **TDT** (Xu et al., ICML 2023):
 
 ```{mermaid}
 %%| echo: false
@@ -168,7 +168,7 @@ plt.show()
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 05)
 1. **FastConformer (`8×` subsampling)** giảm `4×` chi phí attention so với Conformer `4×`.
 2. **Parakeet TDT (`max_duration = 4`)** bỏ qua frame blank liên tiếp, tăng tốc decode rõ rệt trên server.
-3. **Bật `bf16-mixed`** trên GPU Ampere/Hopper (RTX 30xx/40xx, A100, H100) thay vì `fp16` để tránh tràn số ở lớp Softmax/CTC.
+3. **Bật `bf16-mixed`** trên GPU hỗ trợ `BF16` thay vì `fp16` để tránh tràn số ở lớp Softmax/CTC.
 :::
 
 ## 4. Bài tập tự kiểm tra

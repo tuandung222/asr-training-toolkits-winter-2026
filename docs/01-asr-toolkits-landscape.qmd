@@ -75,7 +75,7 @@ for item in ASR_TOOLKIT_CATALOG:
 print("\nKhuyến nghị theo 5 tình huống dự án thực tế:")
 cases = [
     ("App Android streaming offline (VN)", dict(needs_streaming=True, target_edge_device=True)),
-    ("Server tổng đài 50,000h trên 8xH100", dict(large_gpu_cluster=True)),
+    ("Server tổng đài quy mô lớn (multi-GPU)", dict(large_gpu_cluster=True)),
     ("Fine-tune 50h chuyên ngành y tế", dict(finetune_pretrained_only=True)),
     ("Voicebot streaming trên server CPU", dict(needs_streaming=True)),
     ("Paper so sánh ASR + Speech Translation", dict(academic_multitask=True)),
