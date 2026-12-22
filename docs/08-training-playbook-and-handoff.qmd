@@ -1,0 +1,180 @@
+---
+title: "Module 08 — Production Training Playbook, Debug & Bàn giao"
+subtitle: "Bảng xử lý sự cố NaN/OOM/không hội tụ, đánh giá WER/CER tiếng Việt chuẩn Unicode NFC, Fbank Parity & Training Readiness Gate"
+---
+
+> **Trình độ** tổng hợp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 01](01-asr-toolkits-landscape.qmd)–[07](07-hf-whisper-and-espnet.qmd) · **Xem báo cáo tự động:** [Latest Training Gate](../reports/latest-training-gate.qmd) · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Nắm vững **Failure-Mode Playbook** cho các sự cố phổ biến nhất khi train ASR thật (`loss = NaN`, `CUDA OOM` giữa chừng, WER tập train thấp nhưng dev cao, WER trên Android tệ hơn trên server).
+- Tự kiểm chứng **bẫy Unicode NFD vs NFC tiếng Việt** có thể làm WER nhảy giả từ `0%` lên `> 50%` dù hai câu giống hệt nhau trên màn hình.
+- Chạy trọn bộ **Training Readiness Gate** (`fail-closed`) và checklist bàn giao model sang hệ thống triển khai [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/).
+:::
+
+## 1. Khép kín vòng đời "Bó Rau → Bàn Ăn"
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    S1["1. Nhặt & rửa rau<br/>(speech-data-engineering)<br/>VAD · QA · NFC · Speaker Split"]:::io --> S2["2. Cắt khúc & nấu<br/>(asr-training-toolkits)<br/>Lhotse · icefall / NeMo / HF"]:::core
+    S2 --> S3{"3. Training Gate<br/>(fail-closed)<br/>Fbank Parity · NFC WER · Avg"}:::state
+    S3 -->|"PASS"| S4["4. Bàn giao Deploy<br/>(edge-streaming-asr)<br/>ONNX INT8 · RTF · Android 16 KB"]:::io
+    S3 -->|"FAIL"| FIX["Chặn xuất bản & Debug<br/>(Sửa dữ liệu / config)"]:::danger
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
+```
+
+## 2. Playbook chẩn đoán nhanh 6 sự cố thực chiến khi train ASR
+
+| Triệu chứng khi train / eval | Nguyên nhân gốc hay gặp nhất | Cách xử lý ngay |
+| --- | --- | --- |
+| **Loss vọt lên `inf` / `NaN` ngay epoch 1–2** | (1) Lọt mẫu vi phạm `T < L_min` vào CTC; (2) Dùng `FP16` không có `BF16` ở Softmax/RNN-T | Lọc cứng `duration` & `char_per_sec` trên manifest; chuyển sang `bf16-mixed` + gradient clip `5.0` |
+| **Chạy ổn 5 tiếng rồi đột ngột `CUDA OOM`** | Batch động gặp câu dài đột biến hoặc `max_duration` đặt quá sát giới hạn VRAM | Chặn cứng `max_duration <= 20s` cho từng câu, dùng `DynamicBucketingSampler` và Pruned RNN-T |
+| **Train loss giảm đẹp nhưng Dev WER đứng yên** | (1) Lộ speaker (cùng người nói ở train/dev bị lọc sai); (2) Không bật SpecAugment/Speed Perturb; (3) Overfit tập nhỏ | Kiểm tra speaker-disjoint split, bật speed perturb (`0.9, 1.0, 1.1`) + SpecAugment + dropout |
+| **Dev WER tiếng Việt nhảy cao bất thường dù nghe đúng** | Reference ở dạng Unicode **NFC** còn Hypothesis ở dạng **NFD** (hoặc ngược lại), hay lệch dấu câu/chữ số | Bắt buộc chạy `unicodedata.normalize("NFC", text)` cho cả `ref` lẫn `hyp` trước khi tính WER/CER |
+| **Train trên server WER 6%, xuất ONNX chạy Android ra toàn rác** | Lệch tham số **Log-Mel Fbank** (`sample_rate`, `preemphasis`, `dither`, `snip_edges`, thang chuẩn hóa `[-1, 1]` vs `int16`) | Chạy `check_fbank_parity()` trên cùng 1 file WAV giữa Python train và C++/Android inference |
+| **GPU utilization dao động 20–40%** | Đọc hàng trăm nghìn file `.wav` rời rạc hoặc `num_workers` thấp / ít shard `.tar` | Đóng gói WebDataset / Lhotse Shar (`num_shards >= 4 × gpus × workers`) và tính Fbank trước nếu đĩa nhanh |
+
+::: {.callout-warning}
+## Bẫy bàn giao nguy hiểm nhất: Lệch biên độ `int16` vs `float32 [-1, 1]`
+Trong `kaldi` / `kaldifeat` (dùng bởi `icefall`), một số pipeline lịch sử đọc sóng âm ở thang `[-32768, 32767]` trong khi `soundfile`/`torchaudio` và `sherpa-onnx` đọc ở thang `[-1.0, 1.0]`! Sai lệch hệ số `32,768×` làm giá trị Log-Mel dịch lên một hằng số lớn (`+20.8`), khiến model nhận dạng sụp đổ hoàn toàn nếu không kiểm tra parity trên 1 file WAV chuẩn trước khi phát hành.
+:::
+
+## 3. Thực hành: Kiểm chứng bẫy NFD vs NFC & Chạy `Training Readiness Gate`
+
+```{python}
+import unicodedata
+from asr_toolkits.evaluation import compute_wer_cer, run_training_gate
+
+refs = [
+    "hôm nay trời hà nội rất đẹp",
+    "chuyển khoản năm triệu đồng cho nguyễn văn bình",
+    "hệ thống nhận dạng giọng nói tiếng việt",
+]
+# Giả lập bộ giải mã xuất tiếng Việt ở dạng NFD (tổ hợp dấu tách rời) — nhìn bằng mắt giống hệt!
+hyps_nfd = [unicodedata.normalize("NFD", s) for s in refs]
+
+res_broken = compute_wer_cer(refs, hyps_nfd, normalize_nfc=False)
+res_clean = compute_wer_cer(refs, hyps_nfd, normalize_nfc=True)
+print(f"Chưa chuẩn hóa NFC (so NFC vs NFD): WER={res_broken['wer_pct']:>6.2f}% | CER={res_broken['cer_pct']:>6.2f}%")
+print(f"Đã chuẩn hóa NFC                  : WER={res_clean['wer_pct']:>6.2f}% | CER={res_clean['cer_pct']:>6.2f}%")
+
+# Chạy trọn bộ Training Readiness Gate (fail-closed)
+gate = run_training_gate(report_md=None)
+print(f"\nTraining Readiness Gate: {'PASS' if gate.gate_passed else 'FAIL'}")
+print(
+    f"  fbank_parity={gate.fbank_parity_passed} | ctc_guard={gate.ctc_guard_passed} | "
+    f"pruned_rnnt={gate.pruned_rnnt_reduction_x}x | tdt_speedup={gate.tdt_step_speedup_x}x | "
+    f"pad_waste={gate.bucketing_waste_pct}% (fixed={gate.fixed_waste_pct}%)"
+)
+```
+
+### Biểu đồ tổng hợp: Bẫy NFD vs NFC & Kết quả Training Readiness Gate
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Bẫy NFD/NFC & Tổng hợp Training Gate"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3))
+
+metrics = ["WER\n(chưa NFC)", "CER\n(chưa NFC)", "WER\n(chuẩn NFC)", "CER\n(chuẩn NFC)"]
+vals = [res_broken["wer_pct"], res_broken["cer_pct"], res_clean["wer_pct"], res_clean["cer_pct"]]
+cols = [PALETTE["rose"], PALETTE["amber"], PALETTE["emerald"], PALETTE["teal"]]
+x1 = np.arange(len(metrics))
+b1 = ax1.bar(x1, vals, width=0.52, color=cols, alpha=0.92)
+for bar, v in zip(b1, vals, strict=True):
+    ax1.text(bar.get_x() + bar.get_width() / 2, v + 2.2, f"{v:.1f}%", ha="center", va="bottom", fontsize=8.1, fontweight="bold", color=PALETTE["navy"])
+ax1.set_xticks(x1)
+ax1.set_xticklabels(metrics, fontsize=8.1, fontweight="bold")
+ax1.set_ylim(0, max(vals) * 1.25)
+add_badge(ax1, "Cùng 1 câu giống hệt nhau!\nNFD làm WER vọt giả lên 60%+", x=0.97, y=0.93, color=PALETTE["rose"])
+style_axes(
+    ax1,
+    title="Bẫy Unicode NFD vs NFC khi chấm WER/CER",
+    subtitle="Luôn chuẩn hóa unicodedata.normalize('NFC', ...) trước khi đánh giá",
+    ylabel="Tỷ lệ lỗi (%)",
+    grid_axis="y",
+)
+
+gate_labels = ["Pruned RNN-T\n(giảm VRAM ×)", "TDT Decode\n(giảm bước ×)", "Bucketing\n(giảm waste ×)"]
+gate_gains = [
+    gate.pruned_rnnt_reduction_x,
+    gate.tdt_step_speedup_x,
+    round(gate.fixed_waste_pct / max(gate.bucketing_waste_pct, 0.1), 2),
+]
+y2 = np.arange(len(gate_labels))
+b2 = ax2.barh(y2, gate_gains, height=0.52, color=[PALETTE["emerald"], PALETTE["blue"], PALETTE["teal"]], alpha=0.92)
+for bar, g in zip(b2, gate_gains, strict=True):
+    ax2.text(g + 0.4, bar.get_y() + bar.get_height() / 2, f"{g:.1f}×", va="center", ha="left", fontsize=8.4, fontweight="bold", color=PALETTE["navy"])
+ax2.set_yticks(y2)
+ax2.set_yticklabels(gate_labels, fontsize=8.2, fontweight="bold")
+ax2.set_xlim(0, max(gate_gains) * 1.22)
+add_badge(ax2, "Training Gate: PASS\n(6/6 bất biến đạt chuẩn)", x=0.97, y=0.52, color=PALETTE["emerald"], va="center")
+style_axes(
+    ax2,
+    title="Hiệu quả định lượng kiểm chứng qua Gate",
+    subtitle="Tất cả hệ số đều được tính trực tiếp từ code kiểm chứng CPU",
+    xlabel="Hệ số cải thiện (×)",
+    grid_axis="x",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+## 4. Checklist 10 hạng mục trước khi bàn giao sang hệ thống Deploy
+
+1. [ ] Dữ liệu đã qua kiểm định speaker-disjoint, không còn clip câm/vỡ tiếng, chuẩn hóa tiếng Việt **NFC**.
+2. [ ] Manifest đã lọc cứng độ dài (`0.5s <= duration <= 20–30s`) và kiểm tra điều kiện `T >= L_min` cho CTC.
+3. [ ] Đã đóng gói `.tar` shard (WebDataset / Lhotse Shar) với `num_shards >= 4 × gpus × workers` và bật `DynamicBucketingSampler`.
+4. [ ] Huấn luyện ổn định với `BF16` + gradient clipping + SpecAugment + speed perturbation (`0.9, 1.0, 1.1`).
+5. [ ] Đã thực hiện **checkpoint averaging** (`--avg 5..15`) hoặc EMA trước khi xuất model.
+6. [ ] Đã khóa chặt tệp cấu hình Fbank (`sample_rate`, `n_mels`, `preemphasis`, thang biên độ `[-1, 1]`) và chạy `check_fbank_parity()` trên 1 file WAV mẫu.
+7. [ ] Đã đánh giá **WER / CER chuẩn NFC** trên tập test độc lập (gồm cả câu nhiễu, số, tên riêng).
+8. [ ] Đã ghi rõ phiên bản `tokens.txt`, `sha256` của từng file `.onnx`, và giấy phép (license) của dữ liệu & checkpoint gốc.
+9. [ ] Với mô hình streaming edge (`icefall`), đã test chạy thử trên `sherpa-onnx` (INT8) và đo **RTF, p95 latency, Partial Flicker** ở [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/).
+10. [ ] CI `make lint && make test && make gate` báo xanh 100%.
+
+### Quy trình kiểm tra nhanh trước khi bấm nút train 48 giờ
+
+Trước khi thuê cụm GPU đắt tiền, luôn chạy thử một vòng **sanity overfit trên đúng 1 batch (`16–32` câu sạch)** trong 5 phút:
+- Nếu **loss không giảm xuống gần `0`** trên 1 batch nhỏ: lỗi nằm ở code/config (learning rate quá nhỏ hoặc quá lớn, mask bị đảo dấu `True/False`, nhãn bị lệch index `blank_id`, hoặc đóng băng nhầm encoder).
+- Nếu **1 batch hội tụ sạch** nhưng tập đầy đủ nổ `NaN`: lỗi chắc chắn nằm ở **bó rau** (dữ liệu chứa file hỏng, clip câm, hoặc câu vi phạm `T < L_min`).
+
+```bash
+# Chạy kiểm định fail-closed toàn bộ bất biến cốt lõi của repo
+make lint
+make test
+make gate
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 08)
+1. **80% lỗi WER tiếng Việt lúc đầu đến từ dữ liệu (nhiễu, NFD/NFC, nhãn lệch), không phải từ kiến trúc.**
+2. **Luôn chạy Fbank parity check** trên 1 file WAV giữa Python train và C++/Android inference trước khi xuất bản.
+3. **Checkpoint averaging + `BF16` + Dynamic Bucketing** là 3 thói quen giúp mọi lần train ổn định hơn ngay lập tức.
+:::
+
+## 5. Bài tập tổng kết
+
+1. **Tình huống thực tế:** Bạn vừa hoàn tất train Zipformer streaming tiếng Việt bằng `icefall` trên 500 giờ dữ liệu sạch, Dev WER trên server là `7.8%`. Khi xuất sang `encoder.onnx` / `decoder.onnx` / `joiner.onnx` và nạp vào app Android (`sherpa-onnx`), WER tăng lên `42%`. Liệt kê 3 thứ đầu tiên bạn cần kiểm tra trong 15 phút đầu.
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. (a) **Kiểm tra khớp đầu vào Fbank & thang biên độ audio** (`[-1.0, 1.0]` float32 vs `int16`, sample rate `16,000 Hz`, `snip_edges`, `dither=0`); (b) **Kiểm tra khớp `tokens.txt` và `decode-chunk-len`** giữa lúc export ONNX và lúc khởi tạo `sherpa-onnx`; (c) **Kiểm tra xem lúc train có quên bật `--causal 1` hay không**, hoặc thử so sánh bản `FP32 ONNX` vs `INT8 ONNX` để tách riêng lỗi export khỏi lỗi lượng tử hóa.
+</details>
+
+## 6. Tài liệu tham khảo
+
+- Unicode Consortium — *Unicode Standard Annex #15: Unicode Normalization Forms (NFC vs NFD)*.
+- `k2-fsa/icefall` & `k2-fsa/sherpa-onnx` — Official Training & Deployment Docs.
+- NVIDIA NeMo, WeNet, FunASR, Hugging Face `transformers`, & ESPnet Official Documentation.

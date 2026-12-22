@@ -1,0 +1,203 @@
+---
+title: "Module 04 — Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)"
+subtitle: "Giải phẫu recipe pruned_transducer_stateless7, cơ chế Zipformer đa tỷ lệ khung hình, train.py và xuất thẳng ONNX sang sherpa-onnx"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~3.0 giờ · **Kiến thức tiên quyết** [Module 02](02-features-losses-ctc-rnnt-tdt.qmd)–[03](03-data-layer-lhotse-webdataset.qmd) · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu vai trò tách bạch của bộ ba **`lhotse`** (dữ liệu) + **`k2`** (loss/FST/Pruned RNN-T CUDA) + **`icefall`** (recipe huấn luyện) — và lý do đây là lộ trình thực chiến nhất khi đích đến là **Android / iOS / C++ (`sherpa-onnx`)**.
+- Nắm cấu trúc **Zipformer** (Yao et al., ICLR 2024): kiến trúc chữ U hạ mẫu nhiều tầng (`50 → 25 → 12.5 → 6.25 Hz`), stateless prediction network, và cơ chế **streaming chunk + left context**.
+- Đọc hiểu và áp dụng được các lệnh thật của `icefall`: chuẩn bị manifest Lhotse, chạy `train.py`, averaging checkpoint, và xuất `encoder.onnx` / `decoder.onnx` / `joiner.onnx` bằng `export-onnx.py`.
+:::
+
+## 1. Tại sao `icefall` là lựa chọn số 1 cho Streaming & Edge ASR?
+
+Nếu mục tiêu của bạn là chạy nhận dạng giọng nói **trực tiếp trên điện thoại Android, thiết bị nhúng Linux, hoặc CPU server giá rẻ**, `icefall` (thuộc hệ sinh thái `k2-fsa`) giải quyết trọn gói cả chuỗi từ dữ liệu đến triển khai mà không có đứt gãy giữa nhóm research và nhóm C++:
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    LHO["1. Lhotse<br/>CutSet + 80-bin Fbank<br/>DynamicBucketingSampler"]:::io --> ICE["2. icefall (train.py)<br/>Zipformer + Stateless Pred<br/>+ k2 Pruned RNN-T Loss"]:::core
+    ICE --> AVG["3. Checkpoint Averaging<br/>(--epoch N --avg 5..15)<br/>Giảm WER không tốn FLOPs"]:::state
+    AVG --> EXP["4. export-onnx.py<br/>Tách 3 file: encoder.onnx<br/>decoder.onnx · joiner.onnx"]:::core
+    EXP --> SH["5. sherpa-onnx<br/>INT8 Quantize → Android / C++<br/>(edge-streaming-asr)"]:::io
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+```
+
+### Điểm khác biệt cốt lõi của kiến trúc Zipformer (Yao et al., ICLR 2024)
+
+1. **Encoder hình chữ U đa tỷ lệ khung hình:** Thay vì chạy mọi lớp ở cùng một tốc độ khung `25 Hz` như Conformer cổ điển, Zipformer hạ mẫu dần ở các stack giữa (`50 Hz → 25 Hz → 12.5 Hz → 6.25 Hz`) rồi khôi phục lại `25 Hz` ở đầu ra. Nhờ đó các lớp sâu nhất hoạt động trên chuỗi ngắn hơn `4×`, giảm mạnh cả FLOPs lẫn RAM khi chạy streaming.
+2. **Stateless Prediction Network (Ghodsi et al., 2020):** Thay toàn bộ LSTM nặng trong mạng dự đoán của RNN-T bằng một lớp `Embedding + Conv1d` chỉ nhìn **`context_size = 2`** token gần nhất! Kết quả: `decoder.onnx` chỉ nặng vài trăm KB, không cần lưu trạng thái ẩn RNN phức tạp, chạy cực nhanh trên CPU/NPU.
+3. **Tối ưu hội tụ bằng ScaledAdam + Eden Scheduler:** `icefall` dùng `ScaledAdam` (chuẩn hóa bước cập nhật theo chuẩn tham số từng tensor) kết hợp lịch learning rate `Eden`, giúp hội tụ ổn định và nhanh hơn AdamW mặc định trên các bài toán ASR.
+
+## 2. Quy trình lệnh thực tế trên `k2-fsa/icefall`
+
+Các lệnh dưới đây bám sát cấu trúc chính thức của `egs/librispeech/ASR/pruned_transducer_stateless7_streaming` trong repo `k2-fsa/icefall`:
+
+```bash
+# 1. Huấn luyện Zipformer streaming bằng Pruned RNN-T trên nhiều GPU
+./pruned_transducer_stateless7_streaming/train.py \
+  --world-size 4 \
+  --num-epochs 30 \
+  --start-epoch 1 \
+  --use-fp16 1 \
+  --exp-dir pruned_transducer_stateless7_streaming/exp \
+  --max-duration 600 \
+  --causal 1 \
+  --chunk-size "16,32,64,-1" \
+  --left-context-frames "64,128,256,-1"
+
+# 2. Xuất 3 file ONNX streaming (encoder, decoder, joiner) với chunk cố định
+./pruned_transducer_stateless7_streaming/export-onnx.py \
+  --tokens data/lang_bpe_500/tokens.txt \
+  --use-averaged-model 1 \
+  --epoch 30 \
+  --avg 10 \
+  --decode-chunk-len 32 \
+  --exp-dir pruned_transducer_stateless7_streaming/exp
+```
+
+**Giải thích các cờ quan trọng hay bị cấu hình nhầm:**
+- `--causal 1`: bật chế độ nhân quả (chỉ dùng causal convolution & chunked attention) để model có thể chạy streaming.
+- `--chunk-size "16,32,64,-1"`: trong lúc train, mỗi batch chọn ngẫu nhiên độ rộng chunk (tính theo frame `50 Hz`, tức `16` frame = `320 ms`, `32` frame = `640 ms`, `-1` = toàn câu offline). Nhờ đó **1 model duy nhất** có thể chọn độ trễ chunk linh hoạt lúc export!
+- `--avg 10` (`--use-averaged-model 1`): lấy trung bình trọng số của 10 epoch cuối (hoặc EMA averaged model). Trong thực tế ASR, bước này thường giúp giảm thêm **`0.2–0.5%` WER miễn phí** mà không tăng thời gian inference.
+- Sau khi `export-onnx.py` chạy xong, ta thu được `encoder.onnx`, `decoder.onnx`, `joiner.onnx` + `tokens.txt` — nạp thẳng vào `sherpa_onnx.OnlineRecognizer.from_transducer(...)` (xem repo [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/)).
+
+::: {.callout-warning}
+## Ba bẫy thực tế khi làm việc với `icefall` / `k2`
+1. **Sai phiên bản `k2` vs PyTorch/CUDA:** `k2` chứa kernel C++/CUDA biên dịch riêng theo đúng cặp `(PyTorch version, CUDA version)`. Luôn kiểm tra bánh xe (wheel) tương thích trước khi tạo môi trường train, tránh biên dịch `k2` từ mã nguồn nếu không cần thiết.
+2. **Đặt `--max-duration` quá lớn lúc đầu:** `max-duration=600` (giây/GPU) phù hợp với GPU 24–40 GB khi dùng `BF16/FP16` và Pruned RNN-T; nếu dùng GPU 12–16 GB hãy hạ xuống `250–350` để không văng OOM ở những bước đầu.
+3. **Quên bật `--causal 1` nhưng lại gọi `export-onnx.py` của nhánh streaming:** Model non-causal nhìn toàn bộ tương lai, khi ép cắt chunk lúc inference sẽ sụp đổ độ chính xác.
+:::
+
+## 3. Thực hành: Tính độ trễ thuật toán & kích thước cache theo `decode-chunk-len`
+
+Trong `icefall`, `decode-chunk-len` tính theo đơn vị frame `50 Hz` (`20 ms / frame`, sau lớp Conv2d subsampling `2×` đầu vào của Zipformer). Đoạn code sau tính chính xác độ trễ gói âm thanh (`chunk_ms`), độ dài cửa sổ nhìn quá khứ (`left_context_ms`) và tải tính toán tương đối của từng cấu hình chunk.
+
+```{python}
+from asr_toolkits.losses import compare_rnnt_vs_pruned_memory
+
+chunk_configs = [
+    ("Siêu thấp (voicebot)", 8, 64),
+    ("Cân bằng (phụ đề)", 16, 128),
+    ("Chuẩn Zipformer/Gipformer", 32, 128),
+    ("Độ chính xác cao", 64, 256),
+]
+
+print(f"{'Cấu hình':<28} {'Chunk(50Hz)':>11} {'Chunk(ms)':>10} {'LeftCtx(ms)':>12} {'Hops/s':>8}")
+print("-" * 74)
+for label, c_len, left_len in chunk_configs:
+    chunk_ms = c_len * 20.0
+    left_ms = left_len * 20.0
+    hops_per_sec = 1000.0 / chunk_ms
+    print(f"{label:<28} {c_len:>11} {chunk_ms:>9.0f}ms {left_ms:>11.0f}ms {hops_per_sec:>8.2f}")
+
+mem_vi = compare_rnnt_vs_pruned_memory(batch_size=24, enc_frames=250, target_len=60, vocab_size=500, s_range=5)
+print(
+    f"\nRecipe tiếng Việt (V=500 BPE, B=24, T=250, U=60): "
+    f"Full RNN-T={mem_vi['full_rnnt_mib']:.1f} MiB -> Pruned={mem_vi['pruned_rnnt_mib']:.1f} MiB "
+    f"(tiết kiệm {mem_vi['saved_pct']:.1f}%)"
+)
+```
+
+### Biểu đồ đánh đổi giữa `decode-chunk-len`, tần suất gọi Encoder & dung lượng Joiner
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Chunk Latency & Joiner Memory theo Vocab"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.losses import compare_rnnt_vs_pruned_memory
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3))
+
+chunks = [8, 16, 32, 64]
+chunk_ms = [c * 20.0 for c in chunks]
+calls_per_s = [1000.0 / ms for ms in chunk_ms]
+x = np.arange(len(chunks))
+
+b1 = ax1.bar(x, chunk_ms, width=0.52, color=[PALETTE["emerald"], PALETTE["teal"], PALETTE["blue"], PALETTE["violet"]], alpha=0.9)
+for bar, ms, cps in zip(b1, chunk_ms, calls_per_s, strict=True):
+    ax1.text(
+        bar.get_x() + bar.get_width() / 2,
+        ms + 35,
+        f"{ms:.0f} ms\n({cps:.1f} lần/s)",
+        ha="center",
+        va="bottom",
+        fontsize=7.7,
+        fontweight="bold",
+        color=PALETTE["navy"],
+    )
+ax1.set_xticks(x)
+ax1.set_xticklabels([f"chunk={c}" for c in chunks], fontsize=8.4, fontweight="bold")
+ax1.set_ylim(0, 1580)
+add_badge(ax1, "chunk=16–32 (320–640 ms)\nlà vùng cân bằng thực tế nhất", x=0.04, y=0.93, color=PALETTE["blue"], ha="left")
+style_axes(
+    ax1,
+    title="Độ trễ gói & Tần suất gọi Encoder (50 Hz)",
+    subtitle="Chunk nhỏ phản hồi nhanh nhưng gọi ONNX nhiều lần hơn mỗi giây",
+    ylabel="Độ trễ thuật toán chunk (ms)",
+    grid_axis="y",
+)
+
+vocabs = [500, 1000, 2000, 5000]
+full_v = [compare_rnnt_vs_pruned_memory(batch_size=32, enc_frames=300, target_len=80, vocab_size=v, s_range=5)["full_rnnt_mib"] for v in vocabs]
+pruned_v = [compare_rnnt_vs_pruned_memory(batch_size=32, enc_frames=300, target_len=80, vocab_size=v, s_range=5)["pruned_rnnt_mib"] for v in vocabs]
+xv = np.arange(len(vocabs))
+w = 0.35
+ax2.bar(xv - w / 2, full_v, width=w, color=PALETTE["rose"], label="Full RNN-T")
+ax2.bar(xv + w / 2, pruned_v, width=w, color=PALETTE["emerald"], label="Pruned RNN-T (k2)")
+ax2.set_yscale("log")
+ax2.set_xticks(xv)
+ax2.set_xticklabels([f"V={v}" for v in vocabs], fontsize=8.3, fontweight="bold")
+ax2.set_ylim(10, 4e4)
+for xi, fv, pv in zip(xv, full_v, pruned_v, strict=True):
+    ax2.text(xi - w / 2, fv * 1.15, f"{fv:.0f}", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=PALETTE["rose"])
+    ax2.text(xi + w / 2, pv * 1.15, f"{pv:.0f}", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=PALETTE["emerald"])
+style_axes(
+    ax2,
+    title="VRAM Joiner theo kích thước BPE (thang log)",
+    subtitle="B=32 · T=300 · U=80 · FP32 — Pruned cắt đều > 16× ở mọi mức V",
+    ylabel="Dung lượng Joiner (MiB, log)",
+    grid_axis="y",
+)
+ax2.legend(fontsize=8.0, loc="upper left")
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 04)
+1. **Dùng `--chunk-size "16,32,64,-1"` kèm `--causal 1`** để 1 checkpoint duy nhất hỗ trợ nhiều mức độ trễ khi export.
+2. **Luôn average checkpoint (`--avg 5..15`)** trước khi chạy `export-onnx.py`.
+3. **Chọn `vocab_size = 500–2,000` BPE** cho tiếng Việt để giữ `decoder.onnx` và `joiner.onnx` gọn nhẹ trên mobile.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Giải thích thiết kế:** Vì sao `icefall` tách mô hình Transducer thành **3 file ONNX riêng** (`encoder.onnx`, `decoder.onnx`, `joiner.onnx`) thay vì gộp chung thành 1 file ONNX duy nhất?
+2. **Tính nhanh:** Nếu export Zipformer streaming với `--decode-chunk-len 16`, mỗi giây âm thanh ứng dụng Android phải gọi `encoder.onnx` bao nhiêu lần?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Trong vòng lặp greedy/beam search của RNN-T, `encoder.onnx` chỉ chạy **1 lần cho mỗi chunk âm thanh**; `decoder.onnx` chỉ chạy khi phát ra **token khác blank** (vài lần/giây); còn `joiner.onnx` chạy tại mỗi bước khung thời gian. Tách 3 file giúp runtime (`sherpa-onnx`) cache đầu ra encoder/decoder thay vì tính lại toàn bộ mạng ở mỗi bước giải mã.
+2. `16` frame ở `50 Hz` = `320 ms` ⇒ mỗi giây gọi `encoder.onnx` khoảng `1000 / 320 = 3.125` lần.
+</details>
+
+**Bước tiếp theo:** Nếu bài toán của bạn chạy trên cụm GPU NVIDIA quy mô lớn và cần tốc độ decode server cực nhanh, hãy chuyển sang **[Module 05 — NVIDIA NeMo: FastConformer & Parakeet TDT](05-nvidia-nemo-fastconformer-tdt.qmd)**.
+
+## 5. Tài liệu tham khảo
+
+- Yao, Z., Guo, L., Yang, X., Kang, W., Kuang, F., Yang, Y., Jin, Z., Lin, L., & Povey, D. (2024). *Zipformer: A faster and better encoder for automatic speech recognition*. ICLR 2024 (arXiv:2310.11230).
+- Ghodsi, M., Liu, X., Apfel, J., Cabrera, R., & Weinstein, E. (2020). *RNN-Transducer with Stateless Prediction Network*. ICASSP 2020.
+- `k2-fsa/icefall` Export to ONNX Docs: <https://k2-fsa.github.io/icefall/model-export/export-onnx.html>
+- `k2-fsa/sherpa-onnx` Documentation: <https://k2-fsa.github.io/sherpa/onnx/index.html>

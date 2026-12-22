@@ -1,0 +1,52 @@
+---
+title: "ASR Training Toolkits — Từ Bó Rau Đến Mô Hình Production"
+subtitle: "Giáo trình tiếng Việt thực chiến, có dẫn chứng tài liệu gốc và code thực thi kiểm chứng trên CPU cho icefall/k2/lhotse, NVIDIA NeMo, WeNet, FunASR, Hugging Face & ESPnet"
+---
+
+::: {.callout-note}
+## Triết lý xuyên suốt: Speech Processing như một bó rau
+Làm ASR ngoài đời thực giống hệt chuyện **mua bó rau ngoài chợ về nấu ăn**:
+
+1. **Nhặt & rửa rau (Data Curation):** Audio thô luôn lẫn lá úa, bùn đất, cọng già (clip câm, ồn vỡ tiếng, transcript thiếu dấu/sai NFD, nhãn lệch audio). Rau chưa nhặt sạch thì nồi đắt tiền đến mấy nấu ra vẫn hỏng — phần này nằm ở repo tiền đề [Speech Data Engineering Foundations](https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/).
+2. **Cắt khúc & xếp rổ đều (Bucketing & Sharding):** Không bỏ cọng rau 0.5 giây vào chung nồi với cọng 35 giây — đó là lý do mọi toolkit nghiêm túc đều dùng `Lhotse DynamicBucketingSampler` hoặc `TarredDataset` để cắt padding waste và tránh OOM.
+3. **Chọn đúng nồi, đúng bếp (Training Toolkits):** Nấu món mang đi gọn nhẹ cho điện thoại/edge chọn **`icefall` (`k2` + `lhotse`) → `sherpa-onnx`**; nấu tiệc quy mô lớn trên cụm GPU NVIDIA chọn **NVIDIA NeMo (FastConformer-TDT)**; cần 1 model vừa streaming vừa rescore chọn **WeNet (U2++)**; hâm/nêm từ checkpoint có sẵn chọn **Hugging Face `transformers`**.
+4. **Canh lửa & không để cháy nồi (Optimization & Debugging):** Chặn lỗi `NaN` ở CTC khi `T < L_min`, dùng Pruned RNN-T để không nổ VRAM, bật `BF16` + gradient clipping + model averaging.
+5. **Nếm thử trước khi dọn (Evaluation & Handoff):** Tính WER/CER tiếng Việt chuẩn Unicode **NFC**, kiểm tra khớp 100% Log-Mel Fbank giữa lúc train và lúc deploy sang [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/).
+:::
+
+## Bản đồ 8 Module thực chiến
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart TB
+    subgraph S1["Giai đoạn 1 · Nền tảng & Sơ chế (Module 01–03)"]
+        direction LR
+        M1["01 · Bản đồ 6 Toolkit<br/>Chọn đúng nồi theo ràng buộc"]:::io --> M2["02 · Fbank, SpecAugment & Loss<br/>CTC · Pruned RNN-T · TDT"]:::core --> M3["03 · Data Layer quy mô lớn<br/>Lhotse · WebDataset · HF"]:::core
+    end
+    subgraph S2["Giai đoạn 2 · Giải phẫu từng Toolkit (Module 04–07)"]
+        direction LR
+        M4["04 · icefall + k2 + lhotse<br/>Zipformer → sherpa-onnx"]:::state --> M5["05 · NVIDIA NeMo<br/>FastConformer · Parakeet TDT"]:::state --> M6["06 · WeNet & FunASR<br/>U2++ Chunk · Paraformer"]:::accent --> M7["07 · HF Whisper & ESPnet<br/>LoRA Fine-tune · egs2"]:::accent
+    end
+    subgraph S3["Giai đoạn 3 · Vận hành & Bàn giao (Module 08)"]
+        direction LR
+        M8["08 · Production Playbook<br/>Debug NaN/OOM · WER NFC · Export & Training Gate"]:::io
+    end
+    S1 --> S2 --> S3
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    style S1 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style S2 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style S3 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+```
+
+## Bộ ba khóa học Speech / ASR đồng bộ (`winter-2026`)
+
+- **1. Dữ liệu (Nhặt & rửa rau):** [Speech Data Engineering Foundations](https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/)
+- **2. Huấn luyện (Chọn nồi & nấu):** [ASR Training Toolkits](https://tuandung222.github.io/asr-training-toolkits-winter-2026/) *(repo hiện tại)*
+- **3. Triển khai (Dọn ra bàn trên Edge):** [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/)
+
+**Tác giả:** `tuandung222` · **Stack kiểm chứng local:** `uv`, Python 3.12, `numpy`, `pydantic`, `matplotlib`, Quarto, GitHub Actions.

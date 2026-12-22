@@ -1,0 +1,199 @@
+---
+title: "Module 01 — Bản đồ ASR Training Toolkits & Triết lý Bó Rau"
+subtitle: "So sánh thực tế 6 bộ công cụ (icefall/k2/lhotse, NVIDIA NeMo, WeNet, FunASR, Hugging Face, ESPnet) theo dữ liệu, hàm loss và đích triển khai"
+---
+
+> **Trình độ** nền tảng–trung cấp · **Thời lượng** ~2.0 giờ · **Kiến thức tiên quyết** PyTorch cơ bản, hiểu khái niệm Spectrogram & Sequence-to-Sequence · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu vì sao huấn luyện ASR là một bài toán hệ thống xuyên suốt từ sơ chế dữ liệu đến runtime triển khai (**triết lý "bó rau"**), không phải chỉ chọn một file `model.py`.
+- Phân biệt rõ kiến trúc, tầng dữ liệu, khả năng streaming và đường xuất production của **6 bộ công cụ huấn luyện ASR** phổ biến nhất hiện nay.
+- Biết cách chọn đúng bộ công cụ ngay từ ngày đầu dựa trên 4 ràng buộc thực tế: ngân sách GPU, yêu cầu streaming/edge, quy mô dữ liệu, và đội ngũ vận hành.
+:::
+
+## 1. Triết lý "Speech Processing như bó rau"
+
+Nhiều kỹ sư ML bước từ NLP văn bản sang ASR thường chọn ngay một model đang hot trên GitHub (ví dụ Whisper hay Zipformer), tải về vài trăm giờ audio rồi bấm train — và bất ngờ khi WER dừng ở mức cao, loss nổ `NaN`, hoặc GPU chạy 20% công suất vì chờ đọc đĩa.
+
+Cách nhìn đúng và thực tế nhất về pipeline ASR giống như **mua một bó rau ngoài chợ về nấu ăn**:
+
+1. **Nhặt rau và rửa sạch (Data Curation):** Dữ liệu âm thanh thực tế luôn lẫn lá úa và bùn đất — clip im lặng hoàn toàn, clip vỡ tiếng (clipping), đoạn nhạc nền không có giọng nói, transcript lệch với audio hoặc trộn lẫn bảng mã tiếng Việt NFD/NFC. Bó rau chưa nhặt sạch thì bỏ vào nồi đắt tiền đến mấy nấu ra vẫn hỏng. Phần sơ chế này được xử lý trọn vẹn ở repo tiền đề [Speech Data Engineering Foundations](https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/).
+2. **Cắt khúc và xếp rổ đều (Bucketing & Sharding):** Một tập audio thật chứa lẫn lộn câu 0.6 giây và câu 32 giây. Nếu bỏ chung vào một mẻ cố định (`batch_size = 32`), 31 câu ngắn phải độn thêm số 0 (*padding*) dài bằng câu 32 giây — lãng phí tới `60–70%` phép tính GPU và dễ gây tràn bộ nhớ (`OOM`).
+3. **Chọn đúng nồi và bếp (Training Toolkit):** Không có một bộ công cụ duy nhất thắng mọi bài toán. Chọn sai toolkit khiến bạn tốn nhiều tháng tự viết lại phần export streaming hoặc phải sửa sâu mã nguồn C++/CUDA.
+4. **Canh lửa và nếm thử (Training Stability & Eval):** Kiểm soát điều kiện độ dài `T >= L_min` của CTC, dùng `BF16` + gradient clipping, rồi đo WER/CER trên văn bản đã chuẩn hóa **Unicode NFC** và đối chiếu khớp 100% bộ trích đặc trưng trước khi bàn giao sang hệ thống triển khai [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/).
+
+## 2. Bản đồ 6 bộ công cụ huấn luyện ASR hiện đại
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart TD
+    START["Bài toán huấn luyện ASR"]:::io --> Q1{"Mục tiêu chính?"}:::state
+    Q1 -->|"Streaming / Edge<br/>(Android · iOS · C++ · CPU)"| ICE["Next-gen Kaldi<br/>(icefall + k2 + lhotse)<br/>Zipformer · Pruned RNN-T → sherpa-onnx"]:::core
+    Q1 -->|"Train quy mô lớn<br/>trên cụm GPU NVIDIA"| NEMO["NVIDIA NeMo<br/>FastConformer · Parakeet TDT<br/>TarredDataset / Lhotse → ONNX / Riva"]:::core
+    Q1 -->|"1 model vừa streaming<br/>vừa rescore offline"| WENET["WeNet (U2 / U2++)<br/>Dynamic Chunk + Bi-AED<br/>→ TorchScript / ONNX / C++"]:::accent
+    Q1 -->|"Server decode cực nhanh<br/>(NAR + VAD + Punc)"| FUN["FunASR<br/>Paraformer (CIF) · SenseVoice<br/>→ ONNX / FunASR Runtime"]:::accent
+    Q1 -->|"Fine-tune nhanh checkpoint<br/>pretrained (ít dữ liệu)"| HF["Hugging Face transformers<br/>Whisper · Wav2Vec2-BERT · LoRA<br/>→ faster-whisper / whisper.cpp"]:::io
+    Q1 -->|"Nghiên cứu đa tác vụ<br/>(ASR / ST / SE / TTS)"| ESP["ESPnet<br/>Conformer · E-Branchformer · OWSM<br/>→ egs2 benchmark recipes"]:::state
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+### So sánh trực diện trên 5 tiêu chí hệ thống
+
+| Toolkit | Kiến trúc chủ lực | Tầng dữ liệu (Data Layer) | Streaming gốc? | Đường xuất Production | Lưu ý thực tế |
+| --- | --- | --- | :---: | --- | --- |
+| **`icefall` + `k2` + `lhotse`** | Zipformer, Pruned RNN-T, CTC | `Lhotse CutSet` + `DynamicBucketing` | **Có** | `export-onnx.py` → **`sherpa-onnx`** | Xuất sắc cho edge/mobile; cài `k2` cần khớp phiên bản PyTorch/CUDA |
+| **NVIDIA NeMo** | FastConformer, Parakeet TDT/RNN-T, Canary | `TarredDataset` (WebDataset) / `Lhotse` | **Có** | ONNX / TensorRT / NVIDIA Riva | Train nhiều GPU rất ổn định; codebase lớn (PyTorch Lightning + Hydra) |
+| **WeNet** | Conformer/Squeezeformer **U2 / U2++** | Tar shard list + on-the-fly augment | **Có** | TorchScript / ONNX / C++ runtime | Mạnh ở bài toán thống nhất streaming + rescore; ít cập nhật kiến trúc mới |
+| **FunASR** | **Paraformer** (CIF NAR), **SenseVoice** | Kaldi `wav.scp`/`text` + ModelScope | **Có** | ONNX / FunASR server runtime | Tốc độ decode server rất cao nhờ NAR; tài liệu phần lớn tiếng Trung |
+| **Hugging Face `transformers`** | Whisper, Wav2Vec2-BERT, MMS, Audio-LLM | HF `Datasets` (`Arrow` / `Iterable`) | Không thuần | `CTranslate2` / `faster-whisper` / `whisper.cpp` | Nhanh nhất để fine-tune/LoRA; không phù hợp pretrain streaming từ đầu |
+| **ESPnet** | Conformer, E-Branchformer, OWSM | Kaldi data dir + `egs2` shell/YAML | Có | `espnet_onnx` (thiên research) | Phủ rộng nhất cho paper/benchmark; nhiều tầng script khó bảo trì prod |
+
+::: {.callout-warning}
+## Ba sai lầm phổ biến khi chọn ASR Training Toolkit
+1. **Dùng Whisper fine-tune trên Hugging Face cho bài toán streaming độ trễ thấp trên điện thoại:** Whisper là mô hình Encoder-Decoder xử lý cửa sổ cố định 30 giây; ép nó chạy streaming giả lập gây lặp chữ và tốn pin/RAM gấp nhiều lần Zipformer RNN-T trên `icefall`.
+2. **Bắt đầu dự án mới bằng Kaldi cổ điển (C++ HMM-GMM) hoặc `fairseq`:** Cả hai đã ngừng phát triển tích cực cho ASR hiện đại; hệ kế thừa trực tiếp của Kaldi là `k2` + `lhotse` + `icefall`.
+3. **Chọn toolkit mà bỏ qua đích triển khai (inference runtime):** Một model đạt WER thấp hơn `0.3%` trong `ESPnet` nhưng không có bộ giải mã C++/ONNX sạch để chạy trên Android sẽ tốn nhiều tuần công kỹ sư hơn hẳn việc train trực tiếp bằng `icefall` → `sherpa-onnx`.
+:::
+
+## 3. Thực hành: Tra cứu Catalog & Khuyến nghị Toolkit theo ràng buộc dự án
+
+```{python}
+from asr_toolkits.toolkits import ASR_TOOLKIT_CATALOG, recommend_asr_toolkit
+
+print(f"{'ID':<16} {'Streaming':<10} {'Best For'}")
+print("-" * 76)
+for item in ASR_TOOLKIT_CATALOG:
+    st = "Yes" if item["streaming_native"] else "No"
+    print(f"{item['id']:<16} {st:<10} {item['best_for']}")
+
+print("\nKhuyến nghị theo 5 tình huống dự án thực tế:")
+cases = [
+    ("App Android streaming offline (VN)", dict(needs_streaming=True, target_edge_device=True)),
+    ("Server tổng đài 50,000h trên 8xH100", dict(large_gpu_cluster=True)),
+    ("Fine-tune 50h chuyên ngành y tế", dict(finetune_pretrained_only=True)),
+    ("Voicebot streaming trên server CPU", dict(needs_streaming=True)),
+    ("Paper so sánh ASR + Speech Translation", dict(academic_multitask=True)),
+]
+print(f"{'Tình huống':<40} {'Primary':<32} Fallback")
+print("-" * 96)
+for label, kw in cases:
+    rec = recommend_asr_toolkit(**kw)
+    print(f"{label:<40} {rec['primary']:<32} {rec['fallback']}")
+```
+
+### Biểu đồ so sánh năng lực thực chiến của 6 Toolkit
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ So sánh 6 ASR Training Toolkits"
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+import numpy as np
+from asr_toolkits.plotting import PALETTE, apply_publication_style, style_axes
+
+apply_publication_style()
+toolkits = ["icefall / k2", "NVIDIA NeMo", "WeNet U2++", "FunASR", "HF + PEFT", "ESPnet"]
+dims = ["Streaming\nEdge", "Multi-GPU\nScale", "Export\nONNX/C++", "Pretrained\nFine-tune", "Research\nRecipes"]
+# Điểm thực tế (1=hạn chế, 2=tốt, 3=thế mạnh cốt lõi) dựa trên kiến trúc & hệ sinh thái chính thức
+scores = np.array(
+    [
+        [3, 3, 3, 2, 2],  # icefall
+        [2, 3, 3, 3, 2],  # NeMo
+        [3, 2, 3, 2, 1],  # WeNet
+        [2, 2, 3, 3, 1],  # FunASR
+        [1, 2, 2, 3, 2],  # HF
+        [2, 2, 1, 2, 3],  # ESPnet
+    ]
+)
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.4), gridspec_kw={"width_ratios": [1.35, 1.0]})
+ax1.set_facecolor("#FFFFFF")
+style_map = {
+    3: ("#DCFCE7", "#059669", "#065F46", "Thế mạnh"),
+    2: ("#EFF6FF", "#2563EB", "#1E3A8A", "Khá tốt"),
+    1: ("#F1F5F9", "#CBD5E1", "#64748B", "Hạn chế"),
+}
+for i in range(len(toolkits)):
+    y_idx = len(toolkits) - 1 - i
+    for j in range(len(dims)):
+        face, edge, tcol, lbl = style_map[int(scores[i, j])]
+        box = FancyBboxPatch(
+            (j + 0.06, y_idx + 0.12),
+            0.88,
+            0.76,
+            boxstyle="round,pad=0.02,rounding_size=0.12",
+            facecolor=face,
+            edgecolor=edge,
+            lw=1.1,
+        )
+        ax1.add_patch(box)
+        ax1.text(j + 0.5, y_idx + 0.5, lbl, ha="center", va="center", fontsize=7.6, fontweight="bold", color=tcol)
+
+ax1.set_xlim(0, len(dims))
+ax1.set_ylim(0, len(toolkits))
+ax1.set_xticks([j + 0.5 for j in range(len(dims))])
+ax1.set_xticklabels(dims, fontsize=8.0, fontweight="bold", color=PALETTE["navy"])
+ax1.xaxis.tick_top()
+ax1.set_yticks([len(toolkits) - 1 - i + 0.5 for i in range(len(toolkits))])
+ax1.set_yticklabels(toolkits, fontsize=8.3, fontweight="bold", color=PALETTE["slate"])
+for sp in ax1.spines.values():
+    sp.set_visible(False)
+ax1.tick_params(length=0)
+ax1.set_title("Ma trận năng lực 6 ASR Training Toolkits", loc="left", fontsize=10.3, fontweight="bold", color=PALETTE["navy"], pad=28)
+
+stages = ["1. Nhặt & rửa\n(QA/VAD/NFC)", "2. Cắt khúc\n(Bucketing)", "3. Nấu đúng nồi\n(Toolkit/Loss)", "4. Canh lửa\n(BF16/Clip)", "5. Nếm & dọn\n(WER/ONNX)"]
+effort_pct = [35, 15, 20, 15, 15]
+cols = [PALETTE["emerald"], PALETTE["teal"], PALETTE["blue"], PALETTE["amber"], PALETTE["violet"]]
+y2 = np.arange(len(stages))
+bars = ax2.barh(y2, effort_pct, height=0.56, color=cols, alpha=0.92)
+for bar, val in zip(bars, effort_pct, strict=True):
+    ax2.text(val + 1.0, bar.get_y() + bar.get_height() / 2, f"~{val}%", va="center", ha="left", fontsize=8.2, fontweight="bold", color=PALETTE["navy"])
+ax2.set_yticks(y2)
+ax2.set_yticklabels(stages, fontsize=8.0, fontweight="bold")
+ax2.invert_yaxis()
+ax2.set_xlim(0, 44)
+style_axes(
+    ax2,
+    title="Phân bổ công sức thực tế (Triết lý Bó Rau)",
+    subtitle="Dữ liệu & sơ chế chiếm tỷ trọng quyết định chất lượng WER",
+    xlabel="Tỷ trọng thời gian kỹ sư (%)",
+    grid_axis="x",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 01)
+1. **Dữ liệu quyết định trần chất lượng:** Nhặt sạch audio & chuẩn hóa tiếng Việt NFC trước khi so sánh kiến trúc.
+2. **Chọn toolkit ngược từ đích deploy:** Edge/Android → **`icefall` → `sherpa-onnx`**; Server NVIDIA lớn → **NeMo (Parakeet TDT)**; Fine-tune nhanh ít dữ liệu → **Hugging Face `transformers`**.
+3. **Không dùng `fairseq` hay Kaldi C++ cũ** cho dự án mới.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Chọn kiến trúc:** Một nhóm có `80 giờ` dữ liệu ghi âm tổng đài tiếng Việt, chỉ có `1 GPU RTX 4090 (24 GB)` và cần chạy nhận dạng **offline** trên server vào tuần tới. Nên chọn `Hugging Face` fine-tune Whisper/PhoWhisper hay pretrain Zipformer từ đầu bằng `icefall`?
+2. **Ràng buộc triển khai:** Vẫn bài toán tiếng Việt đó nhưng yêu cầu chạy **streaming ngay trên điện thoại Android không cần mạng**, gói model `< 80 MB`. Lựa chọn toolkit thay đổi thế nào?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Với `80 giờ` dữ liệu và yêu cầu chạy offline nhanh, **fine-tune (LoRA hoặc full) một checkpoint pretrained trên Hugging Face** (hoặc fine-tune checkpoint NeMo/Zipformer có sẵn) cho kết quả tốt hơn hẳn việc pretrain từ đầu (vốn thường cần hàng trăm đến hàng nghìn giờ để encoder học vững ngữ âm).
+2. Khi ràng buộc là **streaming on-device `< 80 MB`**, Whisper không phù hợp. Hãy dùng **`icefall` (`k2` + `lhotse`)** fine-tune từ một checkpoint Zipformer/Gipformer streaming tiếng Việt rồi xuất INT8 ONNX sang **`sherpa-onnx`**.
+</details>
+
+**Bước tiếp theo:** Trước khi mổ xẻ từng toolkit, ta cần nắm chắc 4 viên gạch toán học mà mọi toolkit đều dùng chung ở **[Module 02 — Đặc trưng & Hàm Loss: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT](02-features-losses-ctc-rnnt-tdt.qmd)**.
+
+## 5. Tài liệu tham khảo
+
+- `k2-fsa/icefall` — Official repository & ONNX export docs: <https://github.com/k2-fsa/icefall>
+- NVIDIA NeMo ASR Documentation — FastConformer & Parakeet TDT: <https://docs.nvidia.com/deeplearning/nemo/user-guide/docs/en/main/asr/models.html>
+- Yao, Z., et al. (2021). *WeNet: Production Oriented Streaming and Non-streaming End-to-End Speech Recognition Toolkit*. Interspeech 2021 (arXiv:2102.01547).
+- Gao, Z., et al. (2022). *Paraformer: Fast and Accurate Parallel Transformer for Non-autoregressive Speech Recognition*. Interspeech 2022 (arXiv:2206.08317).
+- Watanabe, S., et al. (2018). *ESPnet: End-to-End Speech Processing Toolkit*. Interspeech 2018.

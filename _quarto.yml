@@ -1,0 +1,64 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+    - syllabus.qmd
+    - "docs/*.qmd"
+    - "reports/*.qmd"
+    - glossary.qmd
+
+website:
+  title: "ASR Training Toolkits — Từ Bó Rau Đến Mô Hình Production"
+  site-url: "https://tuandung222.github.io/asr-training-toolkits-winter-2026/"
+  repo-url: "https://github.com/tuandung222/asr-training-toolkits-winter-2026"
+  repo-actions: [source, issue]
+  page-navigation: true
+  search: true
+  navbar:
+    left:
+      - text: "Trang chủ"
+        href: index.qmd
+      - text: "Giáo trình"
+        href: syllabus.qmd
+      - text: "Bài giảng"
+        href: docs/01-asr-toolkits-landscape.qmd
+      - text: "Training Gate"
+        href: reports/latest-training-gate.qmd
+      - text: "Thuật ngữ"
+        href: glossary.qmd
+  sidebar:
+    style: "docked"
+    contents:
+      - index.qmd
+      - syllabus.qmd
+      - section: "8 Module thực chiến (01–08)"
+        contents:
+          - docs/01-asr-toolkits-landscape.qmd
+          - docs/02-features-losses-ctc-rnnt-tdt.qmd
+          - docs/03-data-layer-lhotse-webdataset.qmd
+          - docs/04-icefall-k2-zipformer.qmd
+          - docs/05-nvidia-nemo-fastconformer-tdt.qmd
+          - docs/06-wenet-u2-and-funasr.qmd
+          - docs/07-hf-whisper-and-espnet.qmd
+          - docs/08-training-playbook-and-handoff.qmd
+      - section: "Báo cáo tự động"
+        contents:
+          - reports/latest-training-gate.qmd
+      - glossary.qmd
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    code-copy: true
+    code-fold: false
+    fig-dpi: 180
+    fig-align: center
+    lightbox: true
+    include-after-body: assets/diagram-viewer.html
+
+execute:
+  warning: false
+  echo: true

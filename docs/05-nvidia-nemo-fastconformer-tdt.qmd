@@ -1,0 +1,193 @@
+---
+title: "Module 05 — NVIDIA NeMo: FastConformer & Parakeet TDT"
+subtitle: "Kiến trúc FastConformer 8× subsampling, Token-and-Duration Transducer (TDT), Hydra YAML config và mở rộng huấn luyện nhiều GPU"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 02](02-features-losses-ctc-rnnt-tdt.qmd)–[03](03-data-layer-lhotse-webdataset.qmd) · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu hai đóng góp kỹ thuật cốt lõi giúp **NVIDIA NeMo** (họ **Parakeet** và **Canary**) đạt tốc độ huấn luyện và giải mã hàng đầu trên GPU server: **FastConformer** (8× depthwise separable subsampling) và **TDT** (Xu et al., ICML 2023).
+- Biết cách tổ chức manifest JSONL, `TarredDataset`, và ghi đè tham số cấu hình bằng **Hydra YAML** trong `nemo_toolkit[asr]`.
+- Chạy mô phỏng định lượng so sánh số bước decode của **RNN-T chuẩn** so với **TDT** (`max_duration = 1..6`) theo tốc độ nói.
+:::
+
+## 1. Kiến trúc FastConformer & Parakeet TDT
+
+Khi huấn luyện ASR quy mô hàng nghìn đến hàng chục nghìn giờ trên cụm GPU NVIDIA (A100/H100), **NVIDIA NeMo** (xây trên PyTorch Lightning + Hydra) là một trong những bộ công cụ hoàn thiện nhất. Kiến trúc chủ lực hiện tại của NeMo là **FastConformer** (Rekesh et al., ASRU 2023) kết hợp bộ giải mã **TDT** (Xu et al., ICML 2023):
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    MAN["1. Manifest JSONL /<br/>TarredDataset (.tar) / Lhotse"]:::io --> FC["2. FastConformer Encoder<br/>8× Depthwise Separable Subsampling<br/>(100 Hz → 12.5 Hz · kernel=9)"]:::core
+    FC --> TDT["3. TDT Joint Network<br/>Nhánh 1: Token V+1<br/>Nhánh 2: Duration d ∈ {0..4}"]:::state
+    TDT --> SKIP["4. Greedy / Beam Decode<br/>Nhảy qua frame blank theo d<br/>(nhanh hơn RNN-T 2–4×)"]:::accent
+    SKIP --> DEP["5. Export<br/>model.export('.onnx') /<br/>TensorRT / NVIDIA Riva"]:::io
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+### Ba thay đổi cụ thể của FastConformer so với Conformer gốc (Gulati et al., 2020)
+
+1. **Hạ mẫu `8×` bằng Depthwise Separable Convolution** (thay vì `4×` Conv2d dày đặc): Đưa chuỗi `100 Hz` xuống thẳng **`12.5 Hz` (`80 ms/frame`)** ngay trước khi vào các khối self-attention. Chiều dài chuỗi $T$ giảm đi một nửa so với `4×`, nên chi phí attention $O(T^2)$ giảm **`4×`**.
+2. **Thu gọn kích thước kernel tích chập từ `31` xuống `9`** và giảm số kênh ở tầng subsampling (`256`), giúp tăng tốc độ forward/backward đáng kể trên Tensor Cores mà không giảm độ chính xác.
+3. **Kết hợp TDT (`nvidia/parakeet-tdt-0.6b-v2`, `parakeet-tdt-0.6b-v3`, `parakeet-tdt-1.1b`):** Dự đoán đồng thời token và số frame $d$ mà token đó bao phủ, cho phép bộ giải mã bỏ qua các frame lặp/im lặng và tự nhiên cung cấp timestamp chính xác ở mức từ.
+
+## 2. Manifest, Hydra YAML & Lệnh huấn luyện chuẩn trong NeMo
+
+Mỗi dòng trong file manifest JSONL của NeMo rất gọn (dùng đúng `audio_filepath`, `duration`, `text`):
+
+```json
+{"audio_filepath": "/data/vi_clean/utt_0001.wav", "duration": 4.32, "text": "hôm nay thời tiết hà nội rất đẹp"}
+```
+
+Khi chạy huấn luyện hoặc fine-tune bằng script chính thức của NeMo (`speech_to_text_rnnt_bpe.py`), mọi tham số trong file YAML đều có thể ghi đè trực tiếp qua dòng lệnh **Hydra**:
+
+```bash
+# Ví dụ cấu trúc lệnh fine-tune / train với Hydra override trong NVIDIA NeMo
+python examples/asr/asr_transducer/speech_to_text_rnnt_bpe.py \
+  --config-path=../conf/fastconformer \
+  --config-name=fastconformer_hybrid_transducer_ctc_bpe \
+  model.train_ds.manifest_filepath=/data/manifests/train_nfc.json \
+  model.validation_ds.manifest_filepath=/data/manifests/dev_nfc.json \
+  model.train_ds.max_duration=20.0 \
+  model.tokenizer.dir=/data/tokenizers/vi_bpe_1024 \
+  model.optim.lr=1e-3 \
+  trainer.devices=4 \
+  trainer.precision=bf16-mixed \
+  trainer.max_epochs=40
+```
+
+### Đóng gói `TarredDataset` cho tập lớn & Xuất ONNX trong NeMo
+
+Khi tập train vượt ngưỡng vài trăm giờ, chuyển manifest rời sang các shard `.tar` trước khi train rồi xuất mô hình sang ONNX chỉ bằng một lệnh:
+
+```bash
+# Đóng gói manifest thành 128 shard .tar tuần tự
+python scripts/speech_recognition/convert_to_tarred_audio_dataset.py \
+  --manifest_path=/data/manifests/train_nfc.json \
+  --target_dir=/data/tarred_vi \
+  --num_shards=128 \
+  --max_duration=20.0 \
+  --min_duration=0.5 \
+  --shuffle
+```
+
+```python
+# Xuất checkpoint .nemo đã train sang ONNX để chạy trên TensorRT / ORT
+import nemo.collections.asr as nemo_asr
+
+asr_model = nemo_asr.models.ASRModel.restore_from("fastconformer_tdt_vi.nemo")
+asr_model.export("fastconformer_tdt_vi.onnx")
+```
+
+::: {.callout-warning}
+## Ba lưu ý thực tế khi vận hành NVIDIA NeMo
+1. **Rủi ro `T < L_min` cao hơn với `8×` subsampling:** Vì 1 giây audio chỉ còn `12.5` frame đầu ra encoder, một câu nói nhanh hoặc transcript có lỗi thừa chữ rất dễ vi phạm `T >= L_min` nếu bật thêm nhánh phụ CTC (`hybrid_transducer_ctc`). Luôn lọc `char_per_sec` bất thường trước khi tạo manifest.
+2. **Đừng chạy trực tiếp file JSONL rời cho tập `> 1,000 giờ`:** Hãy chạy script chuyển đổi sang **`TarredDataset`** (`convert_to_tarred_audio_dataset.py`) hoặc dùng **Lhotse integration** tích hợp sẵn trong NeMo để giữ GPU utilization `> 90%`.
+3. **Khóa phiên bản `nemo_toolkit` & PyTorch Lightning:** NeMo phát triển nhanh và có nhiều dependency nặng; luôn đóng gói bằng Docker container chính thức (`nvcr.io/nvidia/nemo:...`) hoặc lockfile cố định.
+:::
+
+## 3. Thực hành: Mô phỏng tăng tốc giải mã TDT vs RNN-T theo `max_duration`
+
+```{python}
+from asr_toolkits.losses import simulate_tdt_vs_rnnt_decode_steps
+
+# Audio dài 20 giây qua FastConformer 8x subsampling => T = 20 * 12.5 = 250 frames
+print("FastConformer (20s audio => T=250 frames @ 12.5 Hz, U=35 tokens):")
+print(f"{'max_duration':>12} {'RNN-T steps':>12} {'TDT steps':>10} {'Speedup':>9}")
+print("-" * 47)
+for max_d in (1, 2, 3, 4, 6):
+    r = simulate_tdt_vs_rnnt_decode_steps(enc_frames=250, num_tokens=35, max_duration=max_d, seed=42)
+    print(
+        f"{max_d:>12} {int(r['rnnt_decoder_steps']):>12} "
+        f"{int(r['tdt_decoder_steps']):>10} {r['step_speedup_x']:>8.2f}x"
+    )
+```
+
+### Biểu đồ trực quan: Số bước gọi Joiner của TDT theo `max_duration` và tốc độ nói
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ TDT Step Speedup vs RNN-T"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.losses import simulate_tdt_vs_rnnt_decode_steps
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3))
+
+max_ds = [1, 2, 3, 4, 5, 6]
+rnnt_s = [simulate_tdt_vs_rnnt_decode_steps(250, 35, max_duration=d, seed=42)["rnnt_decoder_steps"] for d in max_ds]
+tdt_s = [simulate_tdt_vs_rnnt_decode_steps(250, 35, max_duration=d, seed=42)["tdt_decoder_steps"] for d in max_ds]
+
+ax1.plot(max_ds, rnnt_s, ls="--", lw=2.0, color=PALETTE["rose"], label="Standard RNN-T (T + U)")
+ax1.plot(max_ds, tdt_s, marker="o", lw=2.4, color=PALETTE["emerald"], label="TDT (nhảy tối đa max_d frame)")
+ax1.fill_between(max_ds, tdt_s, rnnt_s, color=PALETTE["emerald"], alpha=0.11)
+for d, v in zip(max_ds, tdt_s, strict=True):
+    ax1.text(d, v + 9, f"{int(v)}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=PALETTE["navy"])
+ax1.set_xticks(max_ds)
+ax1.set_ylim(0, 335)
+add_badge(ax1, "Chuẩn Parakeet (max_d=4):\ngiảm ~3.6× số bước Joiner", x=0.97, y=0.62, color=PALETTE["emerald"])
+style_axes(
+    ax1,
+    title="Số bước gọi Joiner: RNN-T vs TDT",
+    subtitle="Audio 20s (T=250 frames @ 12.5 Hz, U=35 tokens)",
+    xlabel="Độ dài nhảy tối đa max_duration (frames)",
+    ylabel="Số bước gọi Joiner (ít hơn = nhanh hơn)",
+)
+ax1.legend(fontsize=7.9, loc="lower left")
+
+token_counts = [15, 30, 50, 75, 100]
+speedups = [simulate_tdt_vs_rnnt_decode_steps(250, u, max_duration=4, seed=42)["step_speedup_x"] for u in token_counts]
+x2 = np.arange(len(token_counts))
+bars = ax2.bar(x2, speedups, width=0.52, color=PALETTE["blue"], alpha=0.9)
+for bar, sp in zip(bars, speedups, strict=True):
+    ax2.text(bar.get_x() + bar.get_width() / 2, sp + 0.12, f"{sp:.2f}×", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color=PALETTE["navy"])
+ax2.set_xticks(x2)
+ax2.set_xticklabels([f"U={u}" for u in token_counts], fontsize=8.3, fontweight="bold")
+ax2.set_ylim(0, max(speedups) * 1.24)
+style_axes(
+    ax2,
+    title="Hệ số giảm bước TDT (max_d=4) theo mật độ nói",
+    subtitle="Câu nhiều khoảng lặng (U nhỏ) nhảy càng nhiều; nói nhanh vẫn nhanh > 2×",
+    xlabel="Số token trong 20 giây audio (T=250 frames)",
+    ylabel="Tỷ lệ giảm số bước Joiner (×)",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 05)
+1. **FastConformer (`8×` subsampling)** giảm `4×` chi phí attention so với Conformer `4×`.
+2. **Parakeet TDT (`max_duration = 4`)** bỏ qua frame blank liên tiếp, tăng tốc decode rõ rệt trên server.
+3. **Bật `bf16-mixed`** trên GPU Ampere/Hopper (RTX 30xx/40xx, A100, H100) thay vì `fp16` để tránh tràn số ở lớp Softmax/CTC.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Tính số frame FastConformer:** Một đoạn audio dài `16 giây` (`16 kHz`, `hop = 10 ms`) đi qua FastConformer `8×` subsampling cho ra khoảng bao nhiêu frame đầu ra encoder?
+2. **So sánh độ nhạy TDT:** Khi người nói đọc liên tục rất nhanh (`U = 100` token trong 20s) so với nói chậm có nhiều khoảng nghỉ (`U = 15` token trong 20s), tại sao mức giảm số bước của TDT lại nhỏ hơn ở trường hợp nói nhanh?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Đầu vào có `~1,600` frame (`100 Hz`), sau `8×` subsampling còn khoảng **`200` frame** (`12.5 Hz`).
+2. Vì khoảng cách giữa hai token liên tiếp ngắn hơn khi nói nhanh, số chuỗi frame blank dài để nhảy qua (`jump = 4`) ít hơn nên TDT phải dừng lại phát token thường xuyên hơn; dù vậy vẫn giảm hơn `2×` số bước so với RNN-T chuẩn.
+</details>
+
+**Bước tiếp theo:** Tiếp tục sang **[Module 06 — WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)](06-wenet-u2-and-funasr.qmd)** để hiểu cơ chế Dynamic Chunk Attention Mask và giải mã không tự hồi quy (NAR).
+
+## 5. Tài liệu tham khảo
+
+- Rekesh, D., Kriman, S., Majumdar, S., et al. (2023). *Fast Conformer with Linearly Scalable Attention for Efficient Speech Recognition*. IEEE ASRU 2023 (arXiv:2305.05084).
+- Xu, H., et al. (2023). *Efficient Sequence Transduction by Jointly Predicting Tokens and Durations*. ICML 2023 (arXiv:2304.06795).
+- NVIDIA NeMo ASR Models Docs: <https://docs.nvidia.com/deeplearning/nemo/user-guide/docs/en/main/asr/models.html>
+- NVIDIA Parakeet TDT Model Cards: <https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2>

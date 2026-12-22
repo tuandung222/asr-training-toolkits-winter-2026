@@ -1,0 +1,15 @@
+---
+title: "Báo cáo Training Readiness Gate (Tự động)"
+subtitle: "Kiểm định các bất biến pipeline huấn luyện ASR (2026-12-22)"
+---
+
+| Hạng mục kiểm định | Kết quả đo | Ngưỡng yêu cầu | Trạng thái |
+| --- | ---: | ---: | :---: |
+| **Fbank Train ↔ Inference Parity** | `max_diff = 0.0` | `<= 1e-3` | `PASS` |
+| **CTC `T >= L_min` Alignment Guard** | finite / `-inf` đúng chuẩn | Không sinh `NaN` | `PASS` |
+| **Pruned RNN-T Memory Reduction** | `16.20×` | `> 10×` | `PASS` |
+| **TDT vs RNN-T Greedy Step Speedup** | `3.65×` | `> 2.0×` | `PASS` |
+| **Dynamic Bucketing Padding Waste** | `3.58%` (vs `69.86%` fixed) | `< 50%` của fixed | `PASS` |
+| **Vietnamese NFC WER Guard (vs NFD lỗi)** | `0.00%` (NFD lỗi: `81.82%`) | `0.00%` | `PASS` |
+
+**Tổng kết Training Readiness Gate:** **`PASS`** (fail-closed CI).

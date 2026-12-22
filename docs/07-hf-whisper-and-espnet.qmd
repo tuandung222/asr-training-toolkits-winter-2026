@@ -1,0 +1,205 @@
+---
+title: "Module 07 — Hugging Face `transformers` (Whisper / LoRA) & ESPnet"
+subtitle: "Fine-tune Whisper/Wav2Vec2-BERT an toàn cho tiếng Việt (tránh lặp ảo giác), tính tham số LoRA và cách đọc recipe egs2 của ESPnet"
+---
+
+> **Trình độ** trung cấp · **Thời lượng** ~2.0 giờ · **Kiến thức tiên quyết** [Module 01](01-asr-toolkits-landscape.qmd)–[02](02-features-losses-ctc-rnnt-tdt.qmd), khái niệm LoRA · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Biết khi nào nên dùng **Hugging Face `transformers` + `peft`** để fine-tune checkpoint lớn (Whisper, PhoWhisper, Wav2Vec2-BERT) thay vì pretrain từ đầu.
+- Nắm **4 bẫy kinh điển khi fine-tune Whisper cho tiếng Việt** (hallucination trên đoạn im lặng, mất timestamp, `max_label_length`, quên chuẩn hóa dấu NFC).
+- Tính chính xác số tham số huấn luyện của **LoRA** ($r \in \{8, 16, 32\}$) so với Full Fine-tune, và biết cách đọc cấu trúc thư mục `egs2/` khi cần đối chiếu benchmark trên **ESPnet**.
+:::
+
+## 1. Hugging Face `transformers`: Đường ngắn nhất khi có ít dữ liệu (`10–300 giờ`)
+
+Nếu bạn có `30–200 giờ` dữ liệu chuyên ngành tiếng Việt (ví dụ: y tế, tài chính, tên riêng địa danh) và bài toán cho phép chạy **offline trên GPU server**, pretrain một model từ con số 0 là lãng phí lớn. Fine-tune một checkpoint pretrained như **Whisper** (Radford et al., ICML 2023) hoặc **Wav2Vec2-BERT** qua `Seq2SeqTrainer` của Hugging Face thường chỉ tốn vài chục dòng cấu hình.
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    DATA["Tập chuyên ngành nhỏ<br/>(20–200h · NFC sạch)"]:::io --> DEC{"Chọn chiến lược"}:::state
+    DEC -->|"< 50h / 1 GPU 16–24 GB"| LORA["PEFT LoRA (r=16)<br/>Chỉ train ~1–2% tham số<br/>Giảm quên kiến thức cũ"]:::core
+    DEC -->|"> 100h / đa miền"| FULL["Full Fine-tune<br/>(LR nhỏ 1e-5 · warmup)<br/>Học sâu từ vựng mới"]:::core
+    LORA --> MERGE["merge_and_unload()<br/>→ CTranslate2 / faster-whisper"]:::accent
+    FULL --> MERGE
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+### Bốn bẫy thực tế khi fine-tune Whisper cho tiếng Việt
+
+1. **Ảo giác lặp chữ trên đoạn im lặng (*silence hallucination*):** Nếu bạn cắt sạch mọi đoạn im lặng khỏi tập train, Whisper sau fine-tune sẽ mất khả năng nhận biết `<|nospeech|>` và tự bịa câu kiểu *"Cảm ơn các bạn đã theo dõi..."* mỗi khi gặp tiếng ồn nền. Giải pháp: **giữ lại `3–5%` mẫu im lặng/nhiễu nền có nhãn rỗng** và luôn đặt **Silero VAD** đứng trước Whisper ở production.
+2. **Làm hỏng khả năng dự đoán timestamp:** Đa số tập fine-tune tự gán nhãn chỉ có text thuần không có mốc `<|0.00|>...<|4.20|>`. Nếu train toàn bộ decoder mà không có dữ liệu timestamp, Whisper sẽ mất chức năng tách câu dài 30s; lúc này nên giữ nguyên nhánh timestamp hoặc dùng **LoRA** rồi tách câu bằng VAD trước khi gọi Whisper.
+3. **Đặt learning rate quá cao (`1e-4` cho full fine-tune):** Encoder/Decoder pretrained của Whisper rất nhạy; full fine-tune thường chỉ nên dùng `lr = 1e-5` kèm `warmup_steps`, còn LoRA mới dùng `lr = 5e-4` đến `1e-3`.
+4. **Dữ liệu lẫn NFD/NFC và dấu câu không nhất quán:** Whisper xuất cả chữ hoa lẫn dấu câu; nếu tập train lẫn lộn nửa có dấu câu nửa không, decoder sẽ phân tán xác suất và tăng WER.
+
+### Cấu hình mẫu `PEFT LoRA` + `Seq2SeqTrainer` cho Whisper
+
+```python
+from peft import LoraConfig, get_peft_model
+from transformers import Seq2SeqTrainingArguments, WhisperForConditionalGeneration
+
+base_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small")
+lora_cfg = LoraConfig(
+    r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
+)
+model = get_peft_model(base_model, lora_cfg)
+
+train_args = Seq2SeqTrainingArguments(
+    output_dir="exp/whisper_vi_lora",
+    per_device_train_batch_size=16,
+    gradient_accumulation_steps=2,
+    learning_rate=5e-4,
+    warmup_steps=300,
+    bf16=True,
+    predict_with_generate=True,
+    generation_max_length=225,
+)
+```
+
+## 2. ESPnet (`egs2`): Cách đọc một recipe chuẩn học thuật
+
+**ESPnet** (Watanabe et al., 2018) không phải lựa chọn gọn nhất cho mobile production, nhưng lại là **từ điển sống của cộng đồng nghiên cứu Speech** (hỗ trợ Conformer, E-Branchformer, OWSM, Speech Translation, Enhancement). Nếu bạn cần tái hiện một bài báo mới, chỉ cần nhớ cấu trúc 4 tệp của bất kỳ thư mục `egs2/<dataset>/asr1/` nào:
+
+- `run.sh`: điểm vào tổng thể, gọi `asr.sh` kèm đường dẫn config.
+- `asr.sh`: pipeline 13 bước chuẩn từ chuẩn bị dữ liệu Kaldi (`wav.scp`, `text`, `utt2spk`), train BPE tokenizer, thu thập thống kê `cmvn`, train model, đến decode và chấm điểm `sclite`.
+- `conf/train_asr_*.yaml`: định nghĩa toàn bộ kiến trúc (`encoder`, `decoder`, `specaug`, `optim`, `batch_bins`).
+- `local/data.sh`: script đặc thù cho từng bộ dữ liệu (nơi duy nhất bạn cần sửa khi áp dụng recipe ESPnet cho dữ liệu tiếng Việt của riêng mình).
+
+::: {.callout-warning}
+## Lưu ý khi mang model Hugging Face / ESPnet sang production
+1. **Không dùng `pipeline("automatic-speech-recognition")` mặc định của Hugging Face làm server chịu tải cao:** Nó chậm hơn nhiều so với chuyển trọng số đã merge sang **`faster-whisper` (CTranslate2 INT8/FP16)** hoặc **`whisper.cpp`** (GGML/CoreML/Vulkan).
+2. **Kiểm tra giấy phép (License) của checkpoint gốc trước khi fine-tune:** Whisper (MIT) cho phép thương mại hóa thoải mái, nhưng một số model cộng đồng hoặc dữ liệu huấn luyện kèm theo có thể mang giấy phép `CC BY-NC` (cấm thương mại).
+:::
+
+## 3. Thực hành: Tính chính xác tham số LoRA & Ước lượng độ dài token tiếng Việt
+
+Với một lớp tuyến tính $W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$, **LoRA** (Hu et al., ICLR 2022) đóng băng $W$ và chỉ huấn luyện cặp ma trận hạng thấp $A \in \mathbb{R}^{r \times d_{\text{in}}}$, $B \in \mathbb{R}^{d_{\text{out}} \times r}$ với số tham số thêm là $r \cdot (d_{\text{in}} + d_{\text{out}})$.
+
+```{python}
+def lora_params_summary(d_model: int, n_layers: int, total_params_m: float, rank: int, targets_per_layer: int = 4) -> dict[str, float]:
+    """Compute trainable LoRA params for q/k/v/o projections across encoder + decoder layers."""
+    lora_per_proj = rank * (d_model + d_model)
+    trainable = n_layers * targets_per_layer * lora_per_proj
+    total = total_params_m * 1e6
+    pct = 100.0 * trainable / total
+    # AdamW FP32 states (weights + grad + m + v = 16 bytes/trainable param)
+    opt_state_mib = trainable * 16.0 / (1024.0 * 1024.0)
+    full_opt_mib = total * 16.0 / (1024.0 * 1024.0)
+    return {
+        "trainable_m": round(trainable / 1e6, 3),
+        "trainable_pct": round(pct, 2),
+        "lora_opt_mib": round(opt_state_mib, 1),
+        "full_opt_mib": round(full_opt_mib, 1),
+    }
+
+models = [
+    ("Whisper-small", 768, 24, 244.0),
+    ("Whisper-medium", 1024, 48, 769.0),
+    ("Whisper-large-v3", 1280, 64, 1550.0),
+]
+print(f"{'Model':<18} {'Rank':>4} {'Trainable':>10} {'Share%':>7} {'LoRA OptRAM':>12} {'Full OptRAM':>12}")
+print("-" * 70)
+for name, dm, nl, tot in models:
+    for r in (8, 16, 32):
+        s = lora_params_summary(dm, nl, tot, rank=r)
+        print(
+            f"{name:<18} {r:>4} {s['trainable_m']:>8.2f} M {s['trainable_pct']:>6.2f}% "
+            f"{s['lora_opt_mib']:>10.1f} MB {s['full_opt_mib']:>10.1f} MB"
+        )
+```
+
+### Biểu đồ trực quan: Tham số huấn luyện & Bộ nhớ Optimizer (Full Fine-tune vs LoRA)
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Bộ nhớ Optimizer Full vs LoRA trên 3 cỡ Whisper"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3))
+
+names = [m[0] for m in models]
+full_gb = [lora_params_summary(m[1], m[2], m[3], rank=16)["full_opt_mib"] / 1024.0 for m in models]
+lora_gb = [lora_params_summary(m[1], m[2], m[3], rank=16)["lora_opt_mib"] / 1024.0 for m in models]
+x = np.arange(len(names))
+w = 0.35
+
+b1 = ax1.bar(x - w / 2, full_gb, width=w, color=PALETTE["rose"], label="Full Fine-tune (AdamW states)")
+b2 = ax1.bar(x + w / 2, lora_gb, width=w, color=PALETTE["emerald"], label="LoRA r=16 (q/k/v/o)")
+for bar, v in zip(b1, full_gb, strict=True):
+    y_txt = v + 1.15 if v > 20 else v + 0.5
+    ax1.text(bar.get_x() + bar.get_width() / 2, y_txt, f"{v:.1f} GiB", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=PALETTE["rose"])
+for bar, v in zip(b2, lora_gb, strict=True):
+    ax1.text(bar.get_x() + bar.get_width() / 2, v + 0.5, f"{v:.2f} GiB", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=PALETTE["emerald"])
+ax1.axhline(24.0, color=PALETTE["slate"], ls="--", lw=1.2, label="VRAM RTX 4090 (24 GiB)")
+ax1.set_xticks(x)
+ax1.set_xticklabels(names, fontsize=8.3, fontweight="bold")
+ax1.set_ylim(0, 29.0)
+style_axes(
+    ax1,
+    title="Bộ nhớ Optimizer States (AdamW FP32)",
+    subtitle="Full Whisper-large-v3 (~23.1 GiB) vượt VRAM 24 GB khi thêm activation",
+    ylabel="Bộ nhớ Optimizer + Grad (GiB)",
+    grid_axis="y",
+)
+ax1.legend(fontsize=7.6, loc="upper left")
+
+ranks = [4, 8, 16, 32, 64]
+pcts = [lora_params_summary(1280, 64, 1550.0, rank=r)["trainable_pct"] for r in ranks]
+ax2.plot(ranks, pcts, marker="o", lw=2.4, color=PALETTE["blue"])
+ax2.fill_between(ranks, 0, pcts, color=PALETTE["blue"], alpha=0.10)
+for r, p in zip(ranks, pcts, strict=True):
+    ax2.text(r, p + 0.14, f"{p:.2f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=PALETTE["navy"])
+ax2.set_xticks(ranks)
+ax2.set_ylim(0, max(pcts) * 1.25)
+add_badge(ax2, "r=16 là điểm cân bằng chuẩn:\nchỉ train 0.68% tham số (10.5M)", x=0.04, y=0.93, color=PALETTE["blue"], ha="left")
+style_axes(
+    ax2,
+    title="Tỷ lệ tham số train LoRA trên Whisper-large-v3",
+    subtitle="Áp dụng cho 4 ma trận attention (q, k, v, o) ở 64 lớp",
+    xlabel="Hạng ma trận LoRA (rank r)",
+    ylabel="Tỷ lệ tham số trainable (%)",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 07)
+1. **Dữ liệu `< 50–100h` & 1 GPU 24 GB:** dùng **LoRA (`r = 16`)** trên Whisper/Wav2Vec2-BERT, giữ `3–5%` mẫu im lặng để chống hallucination.
+2. **Đưa Whisper lên server production:** luôn gọi `merge_and_unload()` rồi chuyển sang **`faster-whisper` (CTranslate2)** kèm Silero VAD.
+3. **Đọc ESPnet `egs2`:** tập trung vào 2 tệp chính là `local/data.sh` (dữ liệu) và `conf/train_asr_*.yaml` (kiến trúc).
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Chẩn đoán sự cố:** Sau khi fine-tune Whisper-medium trên `40 giờ` dữ liệu ghi âm sạch đã cắt bỏ hoàn toàn khoảng lặng bằng VAD, khi chạy thực tế trên âm thanh có `5 giây` im lặng đầu clip, model tự sinh ra một câu lặp lại 4 lần. Nguyên nhân và cách khắc phục?
+2. **Tính nhanh bộ nhớ:** Vì sao một mô hình `1.55B` tham số (`Whisper-large-v3`) ở `FP16` chỉ nặng `~3.1 GB` trên đĩa nhưng khi **full fine-tune** bằng AdamW mixed-precision lại dễ tràn GPU `24 GB`?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Tập fine-tune không có mẫu âm thanh im lặng/nhiễu nền với nhãn rỗng nên decoder mất khả năng phát `<|nospeech|>`. Cách khắc phục: (a) đưa `Silero VAD` lọc trước khi gọi Whisper ở inference, và (b) trộn `3–5%` đoạn nhiễu nền không có tiếng nói vào tập fine-tune.
+2. AdamW mixed-precision cần lưu bản sao master weights `FP32` (`4 B`), gradient (`4 B`), và 2 moment `m, v` (`8 B`) ⇒ **`16 bytes / tham số`** ≈ **`23.1 GiB`** chỉ riêng cho tham số & optimizer, chưa tính activation và batch! LoRA `r=16` cắt phần này xuống còn `~0.16 GiB`.
+</details>
+
+**Bước tiếp theo:** Kết thúc khóa học với **[Module 08 — Production Training Playbook, Debug & Bàn giao](08-training-playbook-and-handoff.qmd)** — nơi tổng hợp quy trình xử lý sự cố thực tế và chạy fail-closed Training Gate.
+
+## 5. Tài liệu tham khảo
+
+- Radford, A., Kim, J. W., Xu, T., Brockman, G., McLeavey, C., & Sutskever, I. (2023). *Robust Speech Recognition via Large-Scale Weak Supervision (Whisper)*. ICML 2023 (arXiv:2212.04356).
+- Hu, E. J., Shen, Y., Wallis, P., et al. (2022). *LoRA: Low-Rank Adaptation of Large Language Models*. ICLR 2022 (arXiv:2106.09685).
+- Watanabe, S., et al. (2018). *ESPnet: End-to-End Speech Processing Toolkit*. Interspeech 2018.
+- Hugging Face Transformers ASR Fine-Tuning Guide: <https://huggingface.co/docs/transformers/tasks/asr>

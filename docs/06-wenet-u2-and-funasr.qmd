@@ -1,0 +1,181 @@
+---
+title: "Module 06 — WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)"
+subtitle: "Giải phẫu Dynamic Chunk Attention Mask của WeNet U2++, rescoring hai chiều và giải mã không tự hồi quy (CIF NAR) của Paraformer"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 02](02-features-losses-ctc-rnnt-tdt.qmd), Self-Attention cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu cơ chế **U2 / U2++** trong **WeNet** (Yao et al., 2021; Zhang et al., 2022): cách một mô hình duy nhất vừa chạy streaming bằng CTC vừa chấm điểm lại (rescore) bằng Attention Decoder hai chiều mà không phải duy trì 2 mô hình tách biệt.
+- Tự tạo và trực quan hóa **Dynamic Chunk Attention Mask** cho các chế độ `chunk_size` và `num_left_chunks` khác nhau.
+- Hiểu nguyên lý **Paraformer (CIF — Continuous Integrate-and-Fire)** và **SenseVoice** trong hệ sinh thái **FunASR**: lý do giải mã không tự hồi quy (NAR) đạt tốc độ server rất cao và khi nào nên chọn.
+:::
+
+## 1. WeNet (U2 & U2++): Một mô hình cho cả Streaming lẫn Offline Rescoring
+
+Trong nhiều hệ thống công nghiệp trước đây, đội ngũ kỹ sư phải huấn luyện và bảo trì **2 mô hình riêng biệt**: 1 mô hình streaming nhẹ để hiện chữ tức thời cho người dùng, và 1 mô hình offline nặng chạy lại sau khi người dùng dừng nói để sửa lỗi.
+
+**WeNet** (Yao et al., Interspeech 2021; WeNet 2.0 / U2++ — Zhang et al., 2022) hợp nhất cả hai vào **một mô hình Hybrid CTC/Attention duy nhất**:
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    IN["Log-Mel Fbank"]:::io --> ENC["Shared Encoder<br/>(Dynamic Chunk Mask lúc train)"]:::core
+    ENC -->|"Pha 1: Streaming tức thời"| CTC["CTC Prefix Beam Search<br/>(Sinh N-best giả thuyết + partial)"]:::state
+    ENC -->|"Pha 2: Chốt câu cuối"| AED["U2++ Bi-Attention Decoder<br/>(Left-to-Right + Right-to-Left Rescore)"]:::accent
+    CTC -->|"N-best candidates"| AED
+    AED --> OUT["Final Transcript<br/>(Chính xác gần bằng offline)"]:::io
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+- **Dynamic Chunk Training:** Trong quá trình train, thay vì dùng ma trận mặt nạ chú ý (*attention mask*) toàn câu hay chỉ 1 kích thước chunk cố định, WeNet chọn ngẫu nhiên độ rộng chunk $C$ cho từng batch (và giữ xác suất nhất định cho full-context $C = \infty$). Nhờ vậy, khi triển khai bạn có thể tự chọn `chunk_size = 16` (độ trễ thấp) hay `chunk_size = -1` (offline toàn câu) trên cùng một bộ trọng số.
+- **U2++ (Bidirectional Rescoring):** Ở pha 2 (chốt câu khi người nói vừa dừng), thay vì chạy autoregressive beam search chậm chạp, WeNet lấy sẵn `N-best` giả thuyết từ CTC ở pha 1 rồi chạy **1 lượt forward song song** qua cả decoder trái-sang-phải (`L2R`) và phải-sang-trái (`R2L`) để chấm điểm lại (*rescoring*) — chỉ tốn vài chục mili-giây trên CPU/GPU.
+
+## 2. FunASR: Paraformer (NAR) & SenseVoice
+
+Trong khi RNN-T và AED phải sinh từng token một (*autoregressive*, độ phức tạp decode tỷ lệ với số token $U$), **Paraformer** (Gao et al., Interspeech 2022) thuộc hệ **FunASR** giải mã **tất cả các token trong câu song song trong 1 lượt duy nhất (Non-Autoregressive — NAR)**:
+
+1. **Bộ dự đoán CIF (Continuous Integrate-and-Fire):** Ở đầu ra encoder, một lớp nhẹ dự đoán trọng số dương $\alpha_t \in [0, 1]$ cho mỗi frame. Mỗi khi tổng tích lũy $\sum \alpha_t$ chạm ngưỡng `1.0`, CIF "bắn" ra 1 vector đặc trưng đại diện cho 1 token — vừa ước lượng được chính xác độ dài câu $U$, vừa căn chỉnh được vị trí thời gian của từng từ.
+2. **Glancing Language Model (GLM) Sampler lúc train:** Để khắc phục điểm yếu của NAR (các token đoán song song không nhìn thấy nhau), lúc train Paraformer trộn ngẫu nhiên một phần nhãn thật vào đầu vào decoder để mô hình học quan hệ ngữ cảnh giữa các từ.
+3. **SenseVoice** (thuộc hệ sinh thái FunASR / FunAudioLLM): Mở rộng kiến trúc NAR đa ngôn ngữ kèm nhận diện **cảm xúc** (SER) và **sự kiện âm thanh** (tiếng cười, vỗ tay, nhạc nền) trong cùng một pass suy luận độ trễ cực thấp.
+
+### Lệnh thực tế với WeNet & FunASR
+
+```bash
+# WeNet: huấn luyện U2++ với dynamic chunk config và xuất ONNX
+torchrun --nproc_per_node=4 wenet/bin/train.py \
+  --config conf/train_u2++_conformer.yaml \
+  --data_type shard \
+  --train_data data/train/data.list \
+  --cv_data data/dev/data.list \
+  --model_dir exp/u2pp_vi
+
+python wenet/bin/export_onnx_cpu.py \
+  --config exp/u2pp_vi/train.yaml \
+  --checkpoint exp/u2pp_vi/avg_10.pt \
+  --chunk_size 16 \
+  --output_dir exp/u2pp_vi/onnx
+```
+
+```python
+# FunASR: nạp trọn bộ pipeline VAD + SenseVoice / Paraformer cho server inference
+from funasr import AutoModel
+
+model = AutoModel(
+    model="iic/SenseVoiceSmall",
+    vad_model="fsmn-vad",
+    vad_kwargs={"max_single_segment_time": 30000},
+    device="cuda:0",
+)
+```
+
+### So sánh nhanh 3 cơ chế giải mã streaming/nhanh
+
+| Tiêu chí | WeNet U2++ | FunASR Paraformer (NAR) | `icefall` Zipformer RNN-T |
+| --- | --- | --- | --- |
+| **Pha 1 (tức thời)** | CTC prefix beam search | CIF streaming / chunk NAR | Greedy / modified beam search |
+| **Pha 2 (chốt câu)** | Bi-Attention rescore (`L2R + R2L`) | 1 pass song song (không cần rescore) | Không cần pha 2 |
+| **Độ phức tạp decode** | $O(T)$ + 1 pass rescore | $O(1)$ bước song song theo $U$ | $O(T + U)$ |
+| **Hệ sinh thái deploy** | WeNet C++ / ONNX / LibTorch | FunASR runtime / ONNX | **`sherpa-onnx`** (Android/iOS/C++) |
+| **Phù hợp nhất** | Server cần 1 model cho cả 2 chế độ | Server GPU/CPU throughput rất cao | Edge/Mobile streaming `< 80 MB` |
+
+*Lưu ý khi chọn giữa 3 phương án:* nếu sản phẩm là **app Android/iOS** cần gọn nhẹ và tự chủ hoàn toàn, `icefall` → `sherpa-onnx` ít rủi ro tích hợp nhất; còn nếu bài toán là **tổng đài/server xử lý hàng trăm luồng đồng thời** trên CPU/GPU và cần thêm cảm xúc hoặc dấu câu ngay trong 1 pipeline, **FunASR** và **WeNet** tiết kiệm đáng kể chi phí hạ tầng.
+
+::: {.callout-warning}
+## Khi nào KHÔNG nên chọn WeNet hoặc FunASR?
+1. **Đích triển khai là app di động đa nền tảng (`Android 16 KB` + `iOS`) cần cộng đồng hỗ trợ tiếng Việt mạnh:** Hệ `icefall` → `sherpa-onnx` hiện cập nhật nhanh hơn, đóng gói AAR/XCFramework sẵn và nhẹ hơn so với việc tự biên dịch runtime C++ của WeNet.
+2. **Dữ liệu thiếu tài liệu tiếng Anh / cần sửa sâu code huấn luyện:** Một phần lớn issue và tutorial của FunASR/WeNet viết bằng tiếng Trung; nếu đội ngũ không quen đọc mã nguồn/issue tiếng Trung thì `icefall` hoặc `NeMo` dễ bảo trì hơn.
+:::
+
+## 3. Thực hành: Xây dựng & Trực quan hóa `U2 Dynamic Chunk Attention Mask`
+
+Đoạn mã dưới đây dựng chính xác ma trận mặt nạ chú ý $(T \times T)$ của WeNet U2 cho 3 cấu hình: (1) Chunk streaming nhìn toàn bộ quá khứ (`chunk=4, left=-1`), (2) Chunk streaming giới hạn bộ nhớ quá khứ (`chunk=4, left=2` — độ phức tạp $O(T)$ không phình RAM theo độ dài câu!), và (3) Offline toàn câu.
+
+```{python}
+from asr_toolkits.toolkits import build_u2_chunk_attention_mask
+
+T = 24
+m_unbounded = build_u2_chunk_attention_mask(num_frames=T, chunk_size=4, num_left_chunks=-1)
+m_bounded = build_u2_chunk_attention_mask(num_frames=T, chunk_size=4, num_left_chunks=2)
+m_offline = build_u2_chunk_attention_mask(num_frames=T, chunk_size=T, num_left_chunks=-1)
+
+for name, m in [
+    ("U2 Streaming (chunk=4, left=all)", m_unbounded),
+    ("U2 Bounded   (chunk=4, left=2)", m_bounded),
+    ("Offline Full (chunk=T)", m_offline),
+]:
+    density = m.mean() * 100.0
+    print(f"{name:<34} | allowed pairs={int(m.sum()):>3}/{T*T} ({density:>5.1f}%)")
+```
+
+### Biểu đồ ma trận Attention Mask của WeNet U2 (Unbounded vs Bounded Left Context)
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ U2 Chunk Attention Mask"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.plotting import PALETTE, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.4, 4.4))
+
+for ax, mat, title, sub in [
+    (
+        ax1,
+        m_unbounded,
+        "U2 Chunk Mask (chunk=4, left=all)",
+        "Bậc thang khối 4×4: không nhìn tương lai, giữ toàn bộ quá khứ",
+    ),
+    (
+        ax2,
+        m_bounded,
+        "U2 Bounded Chunk Mask (chunk=4, left=2)",
+        "Cắt quá khứ ngoài 2 chunk trước ⇒ bộ nhớ KV cố định O(1) theo t",
+    ),
+]:
+    ax.imshow(mat.astype(float), cmap="Blues", vmin=0.0, vmax=1.25, origin="upper")
+    for k in range(0, T + 1, 4):
+        ax.axhline(k - 0.5, color="#CBD5E1", lw=0.8)
+        ax.axvline(k - 0.5, color="#CBD5E1", lw=0.8)
+    ax.set_xticks(range(0, T, 4))
+    ax.set_yticks(range(0, T, 4))
+    style_axes(ax, title=title, subtitle=sub, xlabel="Key frame (được nhìn thấy)", ylabel="Query frame (đang tính)", grid_axis="none")
+
+fig.tight_layout(w_pad=2.4)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 06)
+1. **WeNet U2/U2++** mạnh nhất khi bạn muốn **1 checkpoint duy nhất** vừa stream nhanh bằng CTC vừa rescore lại câu cuối bằng Bi-AED.
+2. **Giới hạn `num_left_chunks`** trong streaming để tránh chi phí attention và KV-cache tăng tuyến tính theo thời lượng cuộc gọi dài.
+3. **FunASR Paraformer / SenseVoice** cho tốc độ decode server rất cao nhờ cơ chế **CIF Non-Autoregressive** (1 pass song song).
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Đọc ma trận Mask:** Với `T = 24, chunk_size = 4, num_left_chunks = 2`, frame truy vấn `q = 17` (thuộc chunk `4`, gồm các frame `16..19`) được phép chú ý tới chính xác dải frame nào?
+2. **So sánh độ trễ chốt câu:** Trong WeNet U2++, vì sao pha 2 (rescoring) không làm tăng độ trễ hiện chữ từng bước (*partial latency*) nhưng lại cộng thêm một khoảng nhỏ vào độ trễ chốt câu (*finalization latency*)?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. `c = 17 // 4 = 4`. Biên trên là `(4 + 1) × 4 - 1 = 19`. Biên dưới với `left_chunks = 2` là `(4 - 2) × 4 = 8`. Do đó `q = 17` chú ý tới chính xác các frame **`[8..19]`** (3 chunk: chunk 2, 3 và 4).
+2. Pha 1 chạy CTC từng chunk để đẩy chữ tạm thời lên UI ngay lập tức; pha 2 chỉ kích hoạt sau khi phát hiện kết thúc câu (*endpoint*) để chấm điểm lại danh sách `N-best` giả thuyết bằng decoder hai chiều, nên chỉ cộng thêm thời gian 1 lượt forward rescoring vào lúc chốt câu cuối.
+</details>
+
+**Bước tiếp theo:** Nếu bạn có ít dữ liệu (`< 100h`) và muốn fine-tune nhanh checkpoint đa ngôn ngữ sẵn có hoặc làm benchmark học thuật, hãy xem **[Module 07 — Hugging Face `transformers` (Whisper/LoRA) & ESPnet](07-hf-whisper-and-espnet.qmd)**.
+
+## 5. Tài liệu tham khảo
+
+- Yao, Z., Wu, D., Wang, X., Zhang, B., Yu, F., Yang, C., Peng, Z., Chen, X., Xie, L., & Lei, X. (2021). *WeNet: Production Oriented Streaming and Non-streaming End-to-End Speech Recognition Toolkit*. Interspeech 2021 (arXiv:2102.01547).
+- Zhang, B., et al. (2022). *WeNet 2.0: More Productive End-to-End Speech Recognition Toolkit*. Interspeech 2022 (arXiv:2203.15455).
+- Gao, Z., Zhang, S., McLoughlin, I., & Yan, Z. (2022). *Paraformer: Fast and Accurate Parallel Transformer for Non-autoregressive Speech Recognition*. Interspeech 2022 (arXiv:2206.08317).
+- FunASR & SenseVoice Official Repositories: <https://github.com/modelscope/FunASR> · <https://huggingface.co/FunAudioLLM/SenseVoiceSmall>

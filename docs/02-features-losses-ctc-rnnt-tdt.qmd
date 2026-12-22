@@ -1,0 +1,193 @@
+---
+title: "Module 02 — Đặc trưng & Hàm Loss cốt lõi: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT"
+subtitle: "Từ sóng âm 16 kHz sang Log-Mel 80-bin, điều kiện T >= L_min chống NaN của CTC, tiết kiệm 16× VRAM của Pruned RNN-T và nhảy khung của TDT"
+---
+
+> **Trình độ** trung cấp · **Thời lượng** ~3.0 giờ · **Kiến thức tiên quyết** [Module 01](01-asr-toolkits-landscape.qmd), xác suất & quy hoạch động cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+Dù bạn chọn `icefall`, `NeMo`, `WeNet` hay `ESPnet`, bên dưới lớp cấu hình YAML đều là cùng một bộ máy cốt lõi. Sau bài này bạn sẽ nắm chắc:
+
+- Cách trích xuất **Log-Mel Filterbank 80-bin** (`25 ms` frame, `10 ms` hop, `preemphasis = 0.97`) và lý do lệch dù chỉ 1 tham số nhỏ giữa lúc train và lúc deploy sẽ làm WER tăng vọt.
+- Cơ chế **SpecAugment** (Park et al., 2019) che băng tần & che thời gian trực tiếp trên phổ.
+- Thuật toán **CTC Forward** (Graves et al., 2006) trên không gian log và **điều kiện bắt buộc $T \ge L_{\min}$** — nguyên nhân số 1 gây `loss = inf / NaN` khi train ASR.
+- Tại sao **RNN-T** đầy đủ nổ VRAM với tensor 4D `(B, T, U, V)`, cách **Pruned RNN-T** (Kuang et al., 2022) cắt giảm `> 16×` bộ nhớ, và cách **TDT** (Xu et al., ICML 2023) bỏ qua các frame `blank` để tăng tốc decode.
+:::
+
+## 1. Sơ chế đầu vào: Log-Mel Filterbank & SpecAugment
+
+Trong ẩn dụ bó rau, **Log-Mel Fbank** là bước rửa sạch và thái rau thành từng lát đồng đều trước khi cho vào nồi. Với âm thanh chuẩn `16 kHz`, hầu hết các toolkit (`icefall`, `NeMo`, `WeNet`) dùng khung trượt rộng **`25 ms`** (`400` mẫu) với bước nhảy **`10 ms`** (`160` mẫu) ⇒ mỗi giây audio sinh ra **`~100` frame**, mỗi frame gồm **`80` bin tần số** theo thang Mel (mịn ở tần số thấp nơi tập trung formant giọng nói, thưa ở tần số cao).
+
+Sau khi có ma trận phổ $(T, 80)$, encoder lập tức giảm tốc độ khung thời gian (*subsampling* `4×` ở Zipformer/Conformer hoặc `8×` ở FastConformer) để đưa chiều dài chuỗi từ `100 Hz` xuống `25 Hz` (`40 ms/frame`) hoặc `12.5 Hz` (`80 ms/frame`). Điều này giảm chi phí bộ nhớ bậc hai $O(T^2)$ của self-attention xuống `16×` đến `64×`.
+
+**SpecAugment (Park et al., 2019)** hoạt động ngay trên ma trận $(T, 80)$ mà không tốn chi phí biến đổi sóng âm: nó che ngẫu nhiên vài dải tần số liên tiếp (*frequency masking*) và vài đoạn thời gian ngắn (*time masking*) bằng giá trị trung bình hoặc `0`, ép encoder học ngữ cảnh hai bên thay vì học thuộc lòng tín hiệu sạch.
+
+## 2. Ba họ hàm Loss thống trị ASR hiện đại
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    ENC["Acoustic Encoder<br/>(T frames sau subsampling)"]:::io
+    ENC --> CTC["CTC Loss<br/>Chỉ 1 lớp Linear (T × V)<br/>Độc lập frame · cực nhanh"]:::core
+    ENC --> RNNT["RNN-T / Pruned RNN-T<br/>Joiner(Enc_t, Pred_u)<br/>Streaming chuẩn · k2 cắt 16× RAM"]:::state
+    ENC --> TDT["TDT (NeMo Parakeet)<br/>Dự đoán Token + Duration d<br/>Nhảy qua frame blank · decode nhanh"]:::accent
+    ENC --> AED["AED (Whisper / U2 rescore)<br/>Cross-Attention Decoder<br/>Chính xác cao · khó streaming thuần"]:::io
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+### 2.1 CTC (Connectionist Temporal Classification) & Bẫy `T < L_min`
+
+CTC (Graves et al., 2006) thêm một ký tự đặc biệt **`<blk>` (blank)** vào bộ từ vựng $V$ và tính tổng xác suất của mọi đường căn chỉnh hợp lệ có thể rút gọn thành câu đích $y = (y_1, \dots, y_U)$:
+
+$$
+P_{\text{CTC}}(y \mid x) = \sum_{\pi \in \mathcal{B}^{-1}(y)} \prod_{t=1}^{T} P(\pi_t \mid x)
+$$
+
+Trong đó phép rút gọn $\mathcal{B}(\cdot)$ gộp các ký tự giống nhau nằm liền kề rồi xóa `<blk>`. Hệ quả trực tiếp là **nếu hai token liên tiếp trong nhãn giống hệt nhau ($y_i = y_{i+1}$), bắt buộc phải có ít nhất 1 frame `<blk>` chèn giữa chúng**. Do đó số frame encoder tối thiểu cần có là:
+
+$$
+L_{\min}(y) = |y| + \sum_{i=1}^{|y|-1} \mathbf{1}[y_i = y_{i+1}]
+$$
+
+Nếu một câu audio quá ngắn (ví dụ `0.4s` sau `8×` subsampling chỉ còn `T = 5` frame) nhưng transcript bị dán nhầm một câu dài `12` token, ta có $T < L_{\min}$ ⇒ không tồn tại bất kỳ đường căn chỉnh hợp lệ nào ⇒ $\log P_{\text{CTC}} = -\infty$ ⇒ **`loss = inf` và gradient biến thành `NaN`** phá hỏng trọng số ngay lập tức!
+
+### 2.2 Tại sao RNN-T đầy đủ nổ VRAM và Pruned RNN-T giải quyết thế nào?
+
+Khác với CTC giả định các đầu ra độc lập theo thời gian, **RNN-T (Graves, 2012)** thêm một mạng **Prediction Network** (giống LM nhỏ đọc lịch sử token đã phát) và kết hợp với đầu ra Encoder qua mạng **Joiner** tạo thành tensor 4 chiều kích thước **`(B, T, U + 1, V)`**.
+
+Thử tính nhanh với một batch hoàn toàn bình thường (`B = 32`, `T = 300` frame, `U = 80` token, `V = 2,000` BPE, `FP32 = 4 B`):
+$$
+32 \times 300 \times 81 \times 2{,}000 \times 4\text{ B} = \mathbf{5.94\text{ GiB}}
+$$
+Chỉ riêng **1 tensor Joiner đầu ra** (chưa tính gradient backward và activation của encoder!) đã ngốn gần `6 GiB` VRAM!
+
+**Pruned RNN-T trong `k2` / `icefall` (Kuang et al., 2022)** giải quyết triệt để điểm nghẽn này bằng 2 bước:
+1. Dùng một phép chiếu tuyến tính rất nhẹ (*simple linear joiner*) để tính ma trận xác suất biên theo từng cặp $(t, u)$ và tìm cửa sổ hẹp chỉ gồm **`S_range = 5` token** có xác suất cao nhất tại mỗi thời điểm $t$.
+2. Chỉ chạy mạng Joiner đầy đủ và softmax trên tensor thu gọn **`(B, T, S_range, V)`** — cắt dung lượng từ **`5.94 GiB` xuống còn `0.37 GiB` (nhỏ hơn `16.2×`)** mà không làm giảm độ chính xác!
+
+### 2.3 Token-and-Duration Transducer (TDT — NVIDIA NeMo / Parakeet)
+
+Trong RNN-T chuẩn, bộ giải mã phải bước qua từng frame một ($t \to t + 1$) ngay cả khi người nói đang kéo dài một nguyên âm hoặc im lặng — tốn $T + U$ bước gọi Joiner. **TDT (Xu et al., ICML 2023)** tách đầu ra Joiner thành hai nhánh song song: phân phối **token** và phân phối **duration** $d \in \{0, 1, 2, 3, 4\}$. Khi phát ra một token (hoặc blank) kèm dự đoán $d = 4$, bộ giải mã **nhảy cóc thẳng 4 frame**, giảm `2–4×` số bước gọi Joiner mà vẫn giữ nguyên độ chính xác của RNN-T.
+
+::: {.callout-warning}
+## Ba lỗi kỹ thuật hay gặp nhất ở tầng Feature & Loss
+1. **Lệch cấu hình Fbank giữa train và deploy:** `icefall`/`k2` dùng thang Mel kiểu Kaldi (`snip_edges=True`, `dither=0.0` lúc eval, `preemphasis=0.97`); trong khi `torchaudio`/`librosa` mặc định khác `dither`, `window` hoặc `log` cơ số `e` vs `10`. Luôn chạy parity check trên 1 file WAV mẫu trước khi xuất model.
+2. **Để lọt mẫu có $T < L_{\min}$ vào batch CTC:** Đặc biệt dễ xảy ra với **FastConformer (`8×` subsampling)** vì `1 giây` chỉ còn `12.5` frame! Luôn lọc trước ở bước Data Layer (`Lhotse` / manifest filter).
+3. **Bật `SpecAugment` quá mạnh ngay từ epoch 1 trên tập nhỏ (`< 50h`):** Làm model mất nhiều epoch mới học được căn chỉnh cơ bản; nên bật nhẹ hoặc tăng dần sau giai đoạn warm-up.
+:::
+
+## 3. Thực hành: Chạy thật Fbank + SpecAugment, CTC Forward, Pruned RNN-T & TDT
+
+```{python}
+import numpy as np
+from asr_toolkits.features import apply_specaugment, compute_log_mel_fbank
+from asr_toolkits.losses import (
+    compare_rnnt_vs_pruned_memory,
+    ctc_forward_log_prob,
+    ctc_min_required_frames,
+    simulate_tdt_vs_rnnt_decode_steps,
+)
+
+# 1. Tạo tín hiệu mẫu 1.5s (16 kHz) gồm tổ hợp 2 hài âm giọng nói + nhiễu nhẹ
+sr = 16000
+t = np.linspace(0.0, 1.5, int(sr * 1.5), endpoint=False, dtype=np.float32)
+wave = 0.35 * np.sin(2 * np.pi * 220 * t) + 0.2 * np.sin(2 * np.pi * 660 * t)
+fbank = compute_log_mel_fbank(wave, sample_rate=sr)
+fbank_aug, aug_meta = apply_specaugment(fbank, seed=42)
+print(f"Log-Mel Fbank shape: {fbank.shape} | SpecAugment masked: {aug_meta['masked_pct']:.1f}%")
+
+# 2. Kiểm chứng CTC Forward & điều kiện T >= L_min
+target = [1, 2, 2, 3]  # Có cặp token lặp (2, 2) => L_min = 4 + 1 = 5
+rng = np.random.default_rng(7)
+logits = rng.normal(0.0, 1.0, size=(12, 6))
+log_probs = logits - np.log(np.sum(np.exp(logits), axis=1, keepdims=True))
+print(
+    f"CTC target={target} | L_min={ctc_min_required_frames(target)} | "
+    f"T=12 -> logP={ctc_forward_log_prob(log_probs, target):.4f} | "
+    f"T=4 -> logP={ctc_forward_log_prob(log_probs[:4], target)}"
+)
+
+# 3. So sánh bộ nhớ RNN-T vs Pruned RNN-T & số bước decode TDT
+mem = compare_rnnt_vs_pruned_memory(batch_size=32, enc_frames=300, target_len=80, vocab_size=2000, s_range=5)
+tdt = simulate_tdt_vs_rnnt_decode_steps(enc_frames=250, num_tokens=35, max_duration=4)
+print(f"Joiner VRAM (FP32): Full={mem['full_rnnt_mib']:.1f} MiB vs Pruned={mem['pruned_rnnt_mib']:.1f} MiB ({mem['reduction_ratio']}x nhỏ hơn)")
+print(f"Greedy decode steps (T=250, U=35): RNN-T={int(tdt['rnnt_decoder_steps'])} vs TDT={int(tdt['tdt_decoder_steps'])} ({tdt['step_speedup_x']}x ít bước hơn)")
+```
+
+### Biểu đồ trực quan: Phổ SpecAugment & Tiết kiệm VRAM của Pruned RNN-T
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ SpecAugment & Pruned RNN-T VRAM"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.losses import compare_rnnt_vs_pruned_memory
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3), gridspec_kw={"width_ratios": [1.15, 1.05]})
+
+im = ax1.imshow(fbank_aug.T, origin="lower", aspect="auto", cmap="viridis")
+style_axes(
+    ax1,
+    title="Log-Mel Fbank 80-bin sau SpecAugment",
+    subtitle=f"frame=25 ms · hop=10 ms · che {aug_meta['masked_pct']:.1f}% diện tích phổ",
+    xlabel="Frame thời gian (10 ms / frame)",
+    ylabel="Mel bin (0..79)",
+    grid_axis="none",
+)
+
+u_lens = [20, 40, 60, 80, 120]
+full_mb = [compare_rnnt_vs_pruned_memory(target_len=u, s_range=5)["full_rnnt_mib"] for u in u_lens]
+pruned_mb = [compare_rnnt_vs_pruned_memory(target_len=u, s_range=5)["pruned_rnnt_mib"] for u in u_lens]
+
+ax2.plot(u_lens, full_mb, marker="o", lw=2.4, color=PALETTE["rose"], label="Full RNN-T (B, T, U+1, V)")
+ax2.plot(u_lens, pruned_mb, marker="s", lw=2.4, color=PALETTE["emerald"], label="Pruned RNN-T (k2, S_range=5)")
+ax2.fill_between(u_lens, pruned_mb, full_mb, color=PALETTE["rose"], alpha=0.10)
+add_badge(ax2, f"U=80: giảm {mem['reduction_ratio']}× VRAM\n({mem['full_rnnt_mib']:.0f} → {mem['pruned_rnnt_mib']:.0f} MiB)", x=0.04, y=0.93, color=PALETTE["emerald"], ha="left")
+style_axes(
+    ax2,
+    title="Bộ nhớ Joiner 4D: Full vs Pruned RNN-T",
+    subtitle="B=32 · T=300 · V=2,000 · FP32 — Pruned giữ VRAM phẳng theo U",
+    xlabel="Độ dài chuỗi nhãn mục tiêu U (tokens)",
+    ylabel="Dung lượng tensor Joiner (MiB)",
+)
+ax2.legend(fontsize=7.8, loc="upper left", bbox_to_anchor=(0.02, 0.74))
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 02)
+1. **Kiểm tra điều kiện `T >= L_min`** trên toàn bộ manifest trước khi train CTC (đặc biệt với encoder `8×` subsampling).
+2. **Pruned RNN-T (`S_range = 5`)** giữ VRAM phẳng bất kể câu dài hay ngắn, giảm `> 16×` bộ nhớ Joiner.
+3. **TDT** vượt trội về tốc độ decode nhờ bỏ qua chuỗi frame `blank` liên tiếp (`2–4×` ít bước gọi Joiner hơn).
+4. **Khóa chặt tham số Fbank** (`sample_rate`, `n_mels`, `preemphasis`, `dither`) giữa train và inference.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Tính tay `L_min`:** Một câu tiếng Việt sau tokenize thành chuỗi token ID `[12, 45, 45, 45, 9, 7, 7]`. Cần tối thiểu bao nhiêu frame đầu ra encoder để CTC không trả về `-inf`? Nếu encoder dùng `8×` subsampling (`12.5 Hz`), đoạn audio đó phải dài tối thiểu bao nhiêu giây?
+2. **Tính VRAM Joiner:** Tăng `vocab_size` từ `500` lên `5,000` (gấp `10×`) làm bộ nhớ tensor Joiner của Full RNN-T tăng bao nhiêu lần? Vì sao các recipe `icefall` tiếng Việt thường chọn `vocab_size = 500–2,000` thay vì `50,000` như LLM?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Chuỗi dài `7` token và có `3` cặp lặp liền kề (`(45,45)`, `(45,45)`, `(7,7)`), nên $L_{\min} = 7 + 3 = \mathbf{10}$ frame. Với `12.5 Hz`, audio phải dài tối thiểu `10 / 12.5 = 0.80` giây.
+2. Tăng đúng **`10×`** vì kích thước tensor tỷ lệ tuyến tính với $V$. ASR không cần từ vựng 50,000 như LLM; chọn BPE nhỏ (`500–2,000`) vừa giữ lớp Joiner/softmax nhẹ cho cả train lẫn edge INT8, vừa giúp mọi subword xuất hiện đủ nhiều lần trong tập train.
+</details>
+
+**Bước tiếp theo:** Đã nắm xong đặc trưng và hàm loss, sang **[Module 03 — Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing](03-data-layer-lhotse-webdataset.qmd)** để biết cách "cắt khúc và xếp rổ rau" cho GPU chạy hết công suất mà không OOM.
+
+## 5. Tài liệu tham khảo
+
+- Graves, A., Fernández, S., Gomez, F., & Schmidhuber, J. (2006). *Connectionist Temporal Classification: Labelling Unsegmented Sequence Data with Recurrent Neural Networks*. ICML 2006.
+- Park, D. S., et al. (2019). *SpecAugment: A Simple Data Augmentation Method for Automatic Speech Recognition*. Interspeech 2019 (arXiv:1904.08779).
+- Kuang, F., Guo, L., Kang, W., Lin, L., Luo, M., Yao, Z., & Povey, D. (2022). *Pruned RNN-T for fast, memory-efficient ASR training*. Interspeech 2022 (arXiv:2206.13236).
+- Xu, H., Jia, F., Majumdar, S., Huang, H., Watanabe, S., & Ginsburg, B. (2023). *Efficient Sequence Transduction by Jointly Predicting Tokens and Durations*. ICML 2023 (arXiv:2304.06795).

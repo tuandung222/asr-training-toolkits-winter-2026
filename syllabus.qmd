@@ -1,0 +1,26 @@
+---
+title: "Giáo trình chi tiết (Syllabus)"
+subtitle: "Lộ trình 8 module thực chiến (~20 giờ đọc + thực hành) về các bộ công cụ huấn luyện ASR hiện đại"
+---
+
+## Cấu trúc 8 Module
+
+| Module | Tên bài giảng | Thời lượng | Trọng tâm kỹ thuật & Dẫn chứng | Thực hành CPU |
+| --- | --- | ---: | --- | --- |
+| **01** | [Bản đồ ASR Training Toolkits & Triết lý Bó Rau](docs/01-asr-toolkits-landscape.qmd) | ~2.0 h | So sánh 6 toolkit (`icefall`, `NeMo`, `WeNet`, `FunASR`, `HF`, `ESPnet`), ma trận chọn theo ràng buộc | `recommend_asr_toolkit()` + bảng ma trận |
+| **02** | [Đặc trưng & Hàm Loss cốt lõi: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT](docs/02-features-losses-ctc-rnnt-tdt.qmd) | ~3.0 h | Kaldi Log-Mel 80-bin, SpecAugment (Park et al., 2019), CTC Forward `T >= L_min` (Graves et al., 2006), Pruned RNN-T (Kuang et al., 2022), TDT (Xu et al., 2023) | Chạy thật CTC forward, đo RAM Pruned RNN-T & bước TDT |
+| **03** | [Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing](docs/03-data-layer-lhotse-webdataset.qmd) | ~2.5 h | `RecordingSet`/`SupervisionSet`/`CutSet`, `DynamicBucketingSampler`, NeMo `TarredDataset`, tránh OOM do câu dài | Mô phỏng `fixed batch=32` vs `max_duration=200s` |
+| **04** | [Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)](docs/04-icefall-k2-zipformer.qmd) | ~3.0 h | Kiến trúc Zipformer (Yao et al., 2024), recipe `pruned_transducer_stateless7`, `train.py`, `export-onnx.py` → `sherpa-onnx` | Kiểm chứng cấu trúc export & tính băng thông/chunk |
+| **05** | [NVIDIA NeMo: FastConformer & Parakeet TDT](docs/05-nvidia-nemo-fastconformer-tdt.qmd) | ~2.5 h | FastConformer (8× subsampling, depthwise separable conv), Parakeet TDT, Hydra YAML override, multi-GPU DDP | Mô phỏng tốc độ skip-frame TDT & cấu hình Hydra |
+| **06** | [WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)](docs/06-wenet-u2-and-funasr.qmd) | ~2.5 h | U2 Dynamic Chunk Attention Mask (Yao et al., 2021), U2++ bidirectional rescoring, Paraformer CIF NAR (Gao et al., 2022), SenseVoice | Xây dựng & trực quan hóa ma trận mask U2 chunk |
+| **07** | [Hugging Face `transformers` (Whisper/LoRA) & ESPnet](docs/07-hf-whisper-and-espnet.qmd) | ~2.0 h | Fine-tune Whisper (full vs LoRA), tránh hallucination/lặp từ tiếng Việt, cấu trúc `egs2` recipe của ESPnet | Phân tích tham số LoRA & so sánh độ dài token tiếng Việt |
+| **08** | [Production Training Playbook, Debug & Bàn giao](docs/08-training-playbook-and-handoff.qmd) | ~2.5 h | Playbook xử lý `NaN`/OOM/drift, WER/CER tiếng Việt chuẩn **NFC vs NFD**, parity check Fbank & fail-closed Training Gate | Chạy `make gate` sinh báo cáo tự động |
+
+## Chạy toàn bộ kiểm thử tại máy
+
+```bash
+uv sync
+make lint
+make test
+make gate
+```

@@ -1,0 +1,186 @@
+---
+title: "Module 03 — Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing"
+subtitle: "Giải quyết nghẽn đọc đĩa nhỏ, cắt giảm > 90% padding waste bằng DynamicBucketingSampler và chặn sự cố OOM từ câu audio dài đột biến"
+---
+
+> **Trình độ** trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 02](02-features-losses-ctc-rnnt-tdt.qmd), PyTorch `DataLoader` · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu vì sao lưu `1,000,000` file `.wav` rời rạc trên ổ cứng khiến GPU nằm chờ I/O (`metadata bottleneck`), và cách **WebDataset / NeMo `TarredDataset`** cùng **`Lhotse Shar`** giải quyết bằng đọc tuần tự theo shard.
+- Nắm cấu trúc 3 lớp của **`Lhotse`**: `RecordingSet` → `SupervisionSet` → `CutSet` và lý do `Cut` cho phép cắt ghép/pha nhiễu/thay tốc độ linh hoạt mà không nhân bản file WAV trên đĩa.
+- Chạy mô phỏng so sánh trực tiếp **`Fixed Batch Size = 32`** với **`DynamicBucketingSampler (max_duration = 200s)`** để thấy mức cắt giảm padding waste và kiểm soát đỉnh VRAM.
+:::
+
+## 1. Hai bài toán lớn nhất của Data Layer trong ASR
+
+Trong giai đoạn "cắt khúc và xếp rổ rau", hai vấn đề làm sập tốc độ huấn luyện ASR nhiều nhất không nằm ở kiến trúc neural network mà nằm ở **đĩa cứng và cách gom batch**:
+
+1. **Nghẽn I/O từ hàng triệu file nhỏ:** Một tập 10,000 giờ tiếng nói gồm khoảng `5–8 triệu` đoạn ngắn. Nếu `DataLoader` mở ngẫu nhiên từng file `.wav` rời trên ổ đĩa mạng (NFS / Ceph / S3), hệ điều hành tốn phần lớn thời gian gọi `open()/stat()` thay vì đọc dữ liệu audio — dẫn tới GPU utilization dao động `15–30%`.
+2. **Lãng phí padding & OOM do phân phối độ dài đuôi dài (heavy-tailed):** Trong dữ liệu thật, đa số câu dài `3–7 giây`, nhưng vẫn rải rác câu dài `25–35 giây`. Khi dùng `batch_size = 32` cố định:
+   - Mọi câu trong batch bị độn số 0 (*padding*) dài bằng câu dài nhất trong batch đó.
+   - Khi xui xẻo gom phải 1 câu `32s` vào batch `32` câu, GPU phải xử lý `32 × 32s = 1,024 giây` audio giả (trong khi lượng audio thật chỉ ~`170 giây`!) — vừa lãng phí `> 70%` FLOPs, vừa dễ vọt đỉnh VRAM gây `CUDA out of memory` giữa epoch 12!
+
+## 2. So sánh 3 kiến trúc Data Layer phổ biến
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    RAW["Audio thô + Transcript<br/>(Hàng triệu file nhỏ)"]:::io --> SHARD["Đóng gói tuần tự<br/>(.tar WebDataset / Lhotse Shar)"]:::core
+    SHARD --> CUT["Metadata nhẹ (JSONL.gz)<br/>Lhotse CutSet / NeMo Manifest"]:::core
+    CUT --> BUCKET["Dynamic Bucketing<br/>(Chia 16–30 rổ theo độ dài · cap max_duration)"]:::state
+    BUCKET --> AUG["On-the-fly Augment<br/>(Speed Perturb 0.9/1.1 · MUSAN Noise · SpecAugment)"]:::accent
+    AUG --> GPU["GPU Batch đồng đều<br/>(Padding < 5% · VRAM ổn định)"]:::io
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+```
+
+| Cơ chế | Dùng trong Toolkit | Cách lưu trữ | Kiểm soát OOM | Điểm mạnh nổi bật |
+| --- | --- | --- | --- | --- |
+| **`Lhotse CutSet` + `Shar`** | `icefall`, `NeMo` (tích hợp mới) | JSONL.gz + `.tar` shards (audio/cuts tách biệt) | `DynamicBucketingSampler(max_duration=...)` | Cắt/ghép segment, pha nhiễu MUSAN, đổi tốc độ *on-the-fly* không tạo file rác |
+| **NeMo `TarredDataset` (WebDataset)** | `NVIDIA NeMo`, `WeNet` | Các file `.tar` (`audio_0.tar`, `100–500 MB`/shard) + manifest JSON | `bucket_duration_bins` + `max_duration` | Đọc tuần tự cực nhanh từ SSD/S3/Lustre trên cụm nhiều node |
+| **HF `IterableDataset` (Arrow/Parquet)** | `Hugging Face transformers` | Parquet / Arrow stream từ Hub hoặc local | `group_by_length=True` (gần đúng trong buffer) | Tích hợp trực tiếp với `Trainer`; quản lý `max_duration` kém chặt hơn Lhotse |
+
+### Cấu trúc 3 lớp của `Lhotse` (tại sao dân Speech chuộng Lhotse?)
+
+Trong `Lhotse` (Żelasko et al., 2021), dữ liệu không bị trộn chung vào một file cứng mà tách rạch ròi thành 3 lớp JSONL nhẹ:
+- **`RecordingSet`:** mô tả file audio gốc (`id`, `sampling_rate`, `num_samples`, `duration`, `sources`). Một file ghi âm cuộc họp dài 1 giờ chỉ là 1 bản ghi `Recording`.
+- **`SupervisionSet`:** mô tả từng đoạn nói bên trong file đó (`recording_id`, `start`, `duration`, `text`, `speaker`, `language`).
+- **`CutSet`:** kết hợp hai lớp trên thành từng đơn vị huấn luyện (`MonoCut`). Khi cần lấy 1 đoạn `4.2s` giữa file 1 giờ, hoặc thêm bản sao đổi tốc độ `0.9× / 1.1×` (`cuts.perturb_speed(0.9)`), Lhotse chỉ cập nhật metadata nhẹ và giải mã đúng lát cắt cần dùng lúc đọc!
+
+::: {.callout-warning}
+## Ba bẫy ở Data Layer khiến model hội tụ kém hoặc sập giữa chừng
+1. **Không đặt `max_duration` chặn cứng trên tập train:** Chỉ cần 1 file dài `90 giây` lọt qua bước lọc là toàn bộ job DDP 8 GPU có thể văng `OOM` sau 6 tiếng chạy. Luôn lọc cứng (ví dụ `0.5s <= duration <= 20s` hoặc `30s`) ở manifest.
+2. **Shuffle quá nhỏ trên dữ liệu đã sort theo độ dài hoặc theo speaker:** Nếu chỉ sort theo độ dài mà không dùng nhiều bucket + shuffle buffer đủ lớn (`buffer_size >= 10,000`), các batch liên tiếp chỉ chứa cùng 1 speaker hoặc cùng 1 độ dài làm gradient dao động mạnh.
+3. **Số shard `.tar` nhỏ hơn `num_gpus × num_workers`:** Trong WebDataset / NeMo `TarredDataset`, mỗi worker đọc riêng một tập con các shard; nếu bạn chỉ chia thành `8` shard nhưng chạy `8 GPU × 4 workers = 32` worker, 24 worker sẽ rỗng hoặc lặp dữ liệu. Quy tắc: `num_shards >= 4 × num_gpus × num_workers`.
+:::
+
+## 3. Thực hành: Mô phỏng `Fixed Batch=32` vs `Lhotse DynamicBucketingSampler`
+
+Đoạn mã dưới đây tạo một tập `2,000` câu có phân phối độ dài log-normal giống thực tế (`0.8s – 32.0s`), rồi đo trực tiếp tỷ lệ padding waste và kích thước batch đỉnh (`peak_batch_padded_sec` — đại diện trực tiếp cho đỉnh VRAM!).
+
+```{python}
+import numpy as np
+from asr_toolkits.bucketing import (
+    generate_speech_durations,
+    simulate_dynamic_bucketing,
+    simulate_fixed_batching,
+)
+
+durs = generate_speech_durations(n_utts=2000, min_sec=0.8, max_sec=32.0, seed=42)
+print(
+    f"Corpus 2,000 utts | total={durs.sum()/3600:.2f} h | "
+    f"p50={np.percentile(durs, 50):.2f}s | p95={np.percentile(durs, 95):.2f}s | max={durs.max():.2f}s"
+)
+
+fixed = simulate_fixed_batching(durs, batch_size=32, shuffle=True, seed=42)
+print(
+    f"\nFixed batch_size=32 (shuffled) : batches={int(fixed['num_batches']):>3} | "
+    f"pad_waste={fixed['padding_waste_pct']:>5.2f}% | peak_batch={fixed['peak_batch_padded_sec']:>6.1f}s"
+)
+
+print("\nLhotse-style DynamicBucketingSampler (max_duration=200s):")
+for nb in (4, 8, 16, 30):
+    dyn = simulate_dynamic_bucketing(durs, max_duration_sec=200.0, num_buckets=nb)
+    print(
+        f"  num_buckets={nb:<2} | batches={int(dyn['num_batches']):>3} | "
+        f"pad_waste={dyn['padding_waste_pct']:>5.2f}% | peak_batch={dyn['peak_batch_padded_sec']:>6.1f}s"
+    )
+```
+
+### Biểu đồ trực quan: Phân phối độ dài & Tác động của Dynamic Bucketing
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Phân phối độ dài & Padding Waste"
+import matplotlib.pyplot as plt
+import numpy as np
+from asr_toolkits.bucketing import simulate_dynamic_bucketing
+from asr_toolkits.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3), gridspec_kw={"width_ratios": [1.1, 1.1]})
+
+ax1.hist(durs, bins=32, color=PALETTE["blue"], alpha=0.82, edgecolor="#FFFFFF", lw=0.6)
+p50 = float(np.percentile(durs, 50))
+p95 = float(np.percentile(durs, 95))
+ax1.axvline(p50, color=PALETTE["emerald"], ls="--", lw=1.5, label=f"Median ({p50:.1f}s)")
+ax1.axvline(p95, color=PALETTE["rose"], ls="--", lw=1.5, label=f"p95 ({p95:.1f}s)")
+style_axes(
+    ax1,
+    title="Phân phối độ dài câu nói (2,000 mẫu)",
+    subtitle="Đuôi dài (heavy-tailed): số ít câu > 15s kéo phồng toàn bộ fixed batch",
+    xlabel="Độ dài câu (giây)",
+    ylabel="Số lượng câu",
+    grid_axis="y",
+)
+ax1.legend(fontsize=8.0, loc="upper right")
+
+modes = ["Fixed\n(B=32)", "Dynamic\n(4 buckets)", "Dynamic\n(8 buckets)", "Dynamic\n(16 buckets)", "Dynamic\n(30 buckets)"]
+wastes = [fixed["padding_waste_pct"]] + [
+    simulate_dynamic_bucketing(durs, max_duration_sec=200.0, num_buckets=nb)["padding_waste_pct"]
+    for nb in (4, 8, 16, 30)
+]
+peaks = [fixed["peak_batch_padded_sec"]] + [
+    simulate_dynamic_bucketing(durs, max_duration_sec=200.0, num_buckets=nb)["peak_batch_padded_sec"]
+    for nb in (4, 8, 16, 30)
+]
+x = np.arange(len(modes))
+cols = [PALETTE["rose"], PALETTE["amber"], PALETTE["sky"], PALETTE["teal"], PALETTE["emerald"]]
+bars = ax2.bar(x, wastes, width=0.56, color=cols, alpha=0.92)
+for bar, w, pk in zip(bars, wastes, peaks, strict=True):
+    ax2.text(
+        bar.get_x() + bar.get_width() / 2,
+        w + 1.8,
+        f"{w:.1f}%\n(peak {pk:.0f}s)",
+        ha="center",
+        va="bottom",
+        fontsize=7.3,
+        fontweight="bold",
+        color=PALETTE["navy"],
+    )
+ax2.set_xticks(x)
+ax2.set_xticklabels(modes, fontsize=7.8, fontweight="bold")
+ax2.set_ylim(0, max(wastes) * 1.25)
+add_badge(ax2, f"Giảm từ {wastes[0]:.1f}% → {wastes[-1]:.1f}%\n& chặn cứng peak <= 200s", x=0.97, y=0.93, color=PALETTE["emerald"])
+style_axes(
+    ax2,
+    title="Padding Waste & Đỉnh Batch (max_duration=200s)",
+    subtitle="Dynamic bucketing vừa tăng tốc GPU vừa triệt tiêu đỉnh OOM",
+    ylabel="Tỷ lệ padding lãng phí (%)",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 03)
+1. **Không bao giờ dùng `batch_size` cố định cho ASR:** luôn dùng `max_duration` + `DynamicBucketingSampler` (`16–30` buckets).
+2. **Đóng gói `.tar` shard (WebDataset / Lhotse Shar)** khi vượt quá `50,000` file để tránh nghẽn metadata hệ thống file.
+3. **Đảm bảo `num_shards >= 4 × num_gpus × num_workers`** khi chạy DDP nhiều GPU.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Tính nhanh số shard:** Bạn train trên `4 GPU`, mỗi GPU dùng `num_workers = 4`. Cần chia tập train thành tối thiểu bao nhiêu file `.tar` shard để tránh worker đói dữ liệu?
+2. **Thực hành sửa tham số:** Trong đoạn code trên, nếu bạn lọc bỏ các câu `> 20s` (giống thực tế chuẩn bị dữ liệu sạch) rồi chạy lại `simulate_fixed_batching`, `peak_batch_padded_sec` giảm xuống còn bao nhiêu giây?
+
+<details>
+<summary>Gợi ý & Đáp án</summary>
+
+1. Tổng số worker đọc song song là `4 × 4 = 16`. Nên chia tối thiểu `4 × 16 = 64` shard (thực tế thường chia `128–512` shard để mỗi file `.tar` nặng khoảng `100–300 MB`).
+2. Với `max_sec = 20.0`, `peak_batch_padded_sec` của `fixed batch_size = 32` giảm từ `~1,024s` xuống tối đa `32 × 20 = 640s`, nhưng padding waste vẫn cao hơn `~50%` so với mức `~3%` của Dynamic Bucketing.
+</details>
+
+**Bước tiếp theo:** Ta bước vào giải phẫu chi tiết từng bộ công cụ, bắt đầu với bộ công cụ số 1 cho streaming & edge: **[Module 04 — Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)](04-icefall-k2-zipformer.qmd)**.
+
+## 5. Tài liệu tham khảo
+
+- Żelasko, P., Povey, D., Trmal, J., & Khudanpur, S. (2021). *Lhotse: a speech data representation library for the modern deep learning ecosystem*. NeurIPS Data-Centric AI Workshop (arXiv:2110.12561).
+- NVIDIA NeMo Documentation — *ASR Datasets (`TarredAudioToBPEDataset` & Lhotse integration)*.
+- WebDataset Official Documentation: <https://github.com/webdataset/webdataset>

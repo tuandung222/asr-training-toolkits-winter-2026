@@ -1,0 +1,23 @@
+---
+title: "Từ điển thuật ngữ (Glossary)"
+subtitle: "Các thuật ngữ cốt lõi về huấn luyện ASR, hàm loss, data layer và triển khai"
+---
+
+| Thuật ngữ | Giải thích ngắn gọn |
+| --- | --- |
+| **AED (Attention-based Encoder-Decoder)** | Kiến trúc mã hóa-giải mã dùng cross-attention (như Whisper, nhánh attention của WeNet U2). Chính xác cao nhưng khó streaming thuần. |
+| **Blank token (`<blk>` / `ε`)** | Ký tự rỗng đặc biệt trong CTC và RNN-T cho phép căn chỉnh chuỗi frame dài $T$ với chuỗi chữ ngắn $U$ mà không cần nhãn thời gian từng từ. |
+| **CER / WER** | Character Error Rate / Word Error Rate — tỷ lệ lỗi chỉnh sửa Levenshtein `(S + D + I) / N` trên ký tự hoặc từ. Tiếng Việt bắt buộc chuẩn hóa Unicode **NFC** trước khi tính. |
+| **CIF (Continuous Integrate-and-Fire)** | Cơ chế tích lũy trọng số mềm trong Paraformer (FunASR) để ước lượng số token và căn chỉnh không tự hồi quy (NAR). |
+| **CTC (Connectionist Temporal Classification)** | Hàm mất mát tính tổng xác suất mọi đường căn chỉnh hợp lệ trên lưới $T \times (2U+1)$, giả định độc lập có điều kiện giữa các frame đầu ra. |
+| **CutSet (Lhotse)** | Tập hợp các `Cut` (đơn vị huấn luyện nhẹ dạng JSONL metadata trỏ tới audio, supervision và đặc trưng) giúp cắt/ghép/xáo trộn hàng chục nghìn giờ audio mà không phải copy file WAV. |
+| **Dynamic Bucketing (`max_duration`)** | Nhóm các câu có độ dài gần nhau và giới hạn tổng số giây audio trong mỗi batch thay vì cố định số câu — giảm mạnh lãng phí padding và ngăn OOM. |
+| **FastConformer** | Biến thể Conformer của NVIDIA NeMo dùng 8× depthwise separable convolutional subsampling, giảm mạnh chi phí tính toán self-attention. |
+| **Fbank (Log-Mel Filterbank)** | Ma trận đặc trưng phổ năng lượng theo thang Mel (thường 80 bin, khung 25 ms, bước nhảy 10 ms) — đầu vào chuẩn của hầu hết mọi toolkit ASR hiện đại. |
+| **Pruned RNN-T** | Thuật toán của `k2`/`icefall` (Kuang et al., 2022) chỉ đánh giá mạng Joiner trên một dải hẹp $S_{\text{range}}$ token quanh đường căn chỉnh khả dĩ, cắt giảm hơn `15×` VRAM so với RNN-T đầy đủ. |
+| **SpecAugment** | Kỹ thuật tăng cường dữ liệu trực tiếp trên phổ Log-Mel (che dải tần số và che dải thời gian) giúp giảm overfitting mà không tốn chi phí xử lý sóng âm. |
+| **Subsampling (`4×` / `8×`)** | Giảm tốc độ khung thời gian ở đầu encoder (ví dụ từ `100 Hz` xuống `25 Hz` hoặc `12.5 Hz`) để giảm bậc hai chi phí attention. |
+| **TDT (Token-and-Duration Transducer)** | Mở rộng RNN-T của NVIDIA (Xu et al., ICML 2023) dự đoán đồng thời token và độ dài (số frame cần nhảy qua), giúp tăng tốc decode nhờ bỏ qua chuỗi frame blank liên tiếp. |
+| **U2 / U2++ (WeNet)** | Kiến trúc thống nhất streaming và offline trong một model: dùng dynamic chunk attention + CTC cho pha streaming, sau đó dùng attention decoder (hai chiều ở U2++) để rescore. |
+| **Unicode NFC vs NFD** | Hai dạng biểu diễn tiếng Việt có dấu (dựng sẵn 1 code point vs tổ hợp 2 code point). Trộn NFD với NFC làm WER nhảy vọt giả dù mặt chữ nhìn giống hệt nhau. |
+| **Zipformer** | Encoder hình chữ U đa tỷ lệ khung thời gian của `k2-fsa/icefall` (Yao et al., ICLR 2024), đạt độ chính xác cao với dung lượng nhỏ gọn, xuất thẳng sang `sherpa-onnx`. |
