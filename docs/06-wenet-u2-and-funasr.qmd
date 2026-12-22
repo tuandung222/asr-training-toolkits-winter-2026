@@ -1,5 +1,5 @@
 ---
-title: "Module 06 — WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)"
+title: "Module 06: WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)"
 subtitle: "Giải phẫu Dynamic Chunk Attention Mask của WeNet U2++, rescoring hai chiều và giải mã không tự hồi quy (CIF NAR) của Paraformer"
 ---
 
@@ -9,14 +9,14 @@ subtitle: "Giải phẫu Dynamic Chunk Attention Mask của WeNet U2++, rescorin
 ## Mục tiêu bài học
 - Hiểu cơ chế **U2 / U2++** trong **WeNet** (Yao et al., 2021; Zhang et al., 2022): cách một mô hình duy nhất vừa chạy streaming bằng CTC vừa chấm điểm lại (rescore) bằng Attention Decoder hai chiều mà không phải duy trì 2 mô hình tách biệt.
 - Tự tạo và trực quan hóa **Dynamic Chunk Attention Mask** cho các chế độ `chunk_size` và `num_left_chunks` khác nhau.
-- Hiểu nguyên lý **Paraformer (CIF — Continuous Integrate-and-Fire)** và **SenseVoice** trong hệ sinh thái **FunASR**: lý do giải mã không tự hồi quy (NAR) đạt tốc độ server rất cao và khi nào nên chọn.
+- Hiểu nguyên lý **Paraformer (CIF - Continuous Integrate-and-Fire)** và **SenseVoice** trong hệ sinh thái **FunASR**: lý do giải mã không tự hồi quy (NAR) đạt tốc độ server rất cao và khi nào nên chọn.
 :::
 
 ## 1. WeNet (U2 & U2++): Một mô hình cho cả Streaming lẫn Offline Rescoring
 
 Trong nhiều hệ thống công nghiệp trước đây, đội ngũ kỹ sư phải huấn luyện và bảo trì **2 mô hình riêng biệt**: 1 mô hình streaming nhẹ để hiện chữ tức thời cho người dùng, và 1 mô hình offline nặng chạy lại sau khi người dùng dừng nói để sửa lỗi.
 
-**WeNet** (Yao et al., Interspeech 2021; WeNet 2.0 / U2++ — Zhang et al., 2022) hợp nhất cả hai vào **một mô hình Hybrid CTC/Attention duy nhất**:
+**WeNet** (Yao et al., Interspeech 2021; WeNet 2.0 / U2++ - Zhang et al., 2022) hợp nhất cả hai vào **một mô hình Hybrid CTC/Attention duy nhất**:
 
 ```{mermaid}
 %%| echo: false
@@ -35,13 +35,13 @@ flowchart LR
 ```
 
 - **Dynamic Chunk Training:** Trong quá trình train, thay vì dùng ma trận mặt nạ chú ý (*attention mask*) toàn câu hay chỉ 1 kích thước chunk cố định, WeNet chọn ngẫu nhiên độ rộng chunk $C$ cho từng batch (và giữ xác suất nhất định cho full-context $C = \infty$). Nhờ vậy, khi triển khai bạn có thể tự chọn `chunk_size = 16` (độ trễ thấp) hay `chunk_size = -1` (offline toàn câu) trên cùng một bộ trọng số.
-- **U2++ (Bidirectional Rescoring):** Ở pha 2 (chốt câu khi người nói vừa dừng), thay vì chạy autoregressive beam search chậm chạp, WeNet lấy sẵn `N-best` giả thuyết từ CTC ở pha 1 rồi chạy **1 lượt forward song song** qua cả decoder trái-sang-phải (`L2R`) và phải-sang-trái (`R2L`) để chấm điểm lại (*rescoring*) — chỉ tốn vài chục mili-giây trên CPU/GPU.
+- **U2++ (Bidirectional Rescoring):** Ở pha 2 (chốt câu khi người nói vừa dừng), thay vì chạy autoregressive beam search chậm chạp, WeNet lấy sẵn `N-best` giả thuyết từ CTC ở pha 1 rồi chạy **1 lượt forward song song** qua cả decoder trái-sang-phải (`L2R`) và phải-sang-trái (`R2L`) để chấm điểm lại (*rescoring*) - chỉ tốn vài chục mili-giây trên CPU/GPU.
 
 ## 2. FunASR: Paraformer (NAR) & SenseVoice
 
-Trong khi RNN-T và AED phải sinh từng token một (*autoregressive*, độ phức tạp decode tỷ lệ với số token $U$), **Paraformer** (Gao et al., Interspeech 2022) thuộc hệ **FunASR** giải mã **tất cả các token trong câu song song trong 1 lượt duy nhất (Non-Autoregressive — NAR)**:
+Trong khi RNN-T và AED phải sinh từng token một (*autoregressive*, độ phức tạp decode tỷ lệ với số token $U$), **Paraformer** (Gao et al., Interspeech 2022) thuộc hệ **FunASR** giải mã **tất cả các token trong câu song song trong 1 lượt duy nhất (Non-Autoregressive - NAR)**:
 
-1. **Bộ dự đoán CIF (Continuous Integrate-and-Fire):** Ở đầu ra encoder, một lớp nhẹ dự đoán trọng số dương $\alpha_t \in [0, 1]$ cho mỗi frame. Mỗi khi tổng tích lũy $\sum \alpha_t$ chạm ngưỡng `1.0`, CIF "bắn" ra 1 vector đặc trưng đại diện cho 1 token — vừa ước lượng được chính xác độ dài câu $U$, vừa căn chỉnh được vị trí thời gian của từng từ.
+1. **Bộ dự đoán CIF (Continuous Integrate-and-Fire):** Ở đầu ra encoder, một lớp nhẹ dự đoán trọng số dương $\alpha_t \in [0, 1]$ cho mỗi frame. Mỗi khi tổng tích lũy $\sum \alpha_t$ chạm ngưỡng `1.0`, CIF "bắn" ra 1 vector đặc trưng đại diện cho 1 token - vừa ước lượng được chính xác độ dài câu $U$, vừa căn chỉnh được vị trí thời gian của từng từ.
 2. **Glancing Language Model (GLM) Sampler lúc train:** Để khắc phục điểm yếu của NAR (các token đoán song song không nhìn thấy nhau), lúc train Paraformer trộn ngẫu nhiên một phần nhãn thật vào đầu vào decoder để mô hình học quan hệ ngữ cảnh giữa các từ.
 3. **SenseVoice** (thuộc hệ sinh thái FunASR / FunAudioLLM): Mở rộng kiến trúc NAR đa ngôn ngữ kèm nhận diện **cảm xúc** (SER) và **sự kiện âm thanh** (tiếng cười, vỗ tay, nhạc nền) trong cùng một pass suy luận độ trễ cực thấp.
 
@@ -95,7 +95,7 @@ model = AutoModel(
 
 ## 3. Thực hành: Xây dựng & Trực quan hóa `U2 Dynamic Chunk Attention Mask`
 
-Đoạn mã dưới đây dựng chính xác ma trận mặt nạ chú ý $(T \times T)$ của WeNet U2 cho 3 cấu hình: (1) Chunk streaming nhìn toàn bộ quá khứ (`chunk=4, left=-1`), (2) Chunk streaming giới hạn bộ nhớ quá khứ (`chunk=4, left=2` — độ phức tạp $O(T)$ không phình RAM theo độ dài câu!), và (3) Offline toàn câu.
+Đoạn mã dưới đây dựng chính xác ma trận mặt nạ chú ý $(T \times T)$ của WeNet U2 cho 3 cấu hình: (1) Chunk streaming nhìn toàn bộ quá khứ (`chunk=4, left=-1`), (2) Chunk streaming giới hạn bộ nhớ quá khứ (`chunk=4, left=2` - độ phức tạp $O(T)$ không phình RAM theo độ dài câu!), và (3) Offline toàn câu.
 
 ```{python}
 from asr_toolkits.toolkits import build_u2_chunk_attention_mask
@@ -153,7 +153,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 06)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 06)
 1. **WeNet U2/U2++** mạnh nhất khi bạn muốn **1 checkpoint duy nhất** vừa stream nhanh bằng CTC vừa rescore lại câu cuối bằng Bi-AED.
 2. **Giới hạn `num_left_chunks`** trong streaming để tránh chi phí attention và KV-cache tăng tuyến tính theo thời lượng cuộc gọi dài.
 3. **FunASR Paraformer / SenseVoice** cho tốc độ decode server rất cao nhờ cơ chế **CIF Non-Autoregressive** (1 pass song song).
@@ -171,7 +171,7 @@ plt.show()
 2. Pha 1 chạy CTC từng chunk để đẩy chữ tạm thời lên UI ngay lập tức; pha 2 chỉ kích hoạt sau khi phát hiện kết thúc câu (*endpoint*) để chấm điểm lại danh sách `N-best` giả thuyết bằng decoder hai chiều, nên chỉ cộng thêm thời gian 1 lượt forward rescoring vào lúc chốt câu cuối.
 </details>
 
-**Bước tiếp theo:** Nếu bạn có ít dữ liệu (`< 100h`) và muốn fine-tune nhanh checkpoint đa ngôn ngữ sẵn có hoặc làm benchmark học thuật, hãy xem **[Module 07 — Hugging Face `transformers` (Whisper/LoRA) & ESPnet](07-hf-whisper-and-espnet.qmd)**.
+**Bước tiếp theo:** Nếu bạn có ít dữ liệu (`< 100h`) và muốn fine-tune nhanh checkpoint đa ngôn ngữ sẵn có hoặc làm benchmark học thuật, hãy xem **[Module 07: Hugging Face `transformers` (Whisper/LoRA) & ESPnet](07-hf-whisper-and-espnet.qmd)**.
 
 ## 5. Tài liệu tham khảo
 

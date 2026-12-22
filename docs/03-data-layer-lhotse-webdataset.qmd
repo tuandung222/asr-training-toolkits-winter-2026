@@ -1,5 +1,5 @@
 ---
-title: "Module 03 — Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing"
+title: "Module 03: Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing"
 subtitle: "Giải quyết nghẽn đọc đĩa nhỏ, cắt giảm > 90% padding waste bằng DynamicBucketingSampler và chặn sự cố OOM từ câu audio dài đột biến"
 ---
 
@@ -16,10 +16,10 @@ subtitle: "Giải quyết nghẽn đọc đĩa nhỏ, cắt giảm > 90% padding
 
 Trong giai đoạn "cắt khúc và xếp rổ rau", hai vấn đề làm sập tốc độ huấn luyện ASR nhiều nhất không nằm ở kiến trúc neural network mà nằm ở **đĩa cứng và cách gom batch**:
 
-1. **Nghẽn I/O từ hàng triệu file nhỏ:** Một tập 10,000 giờ tiếng nói gồm khoảng `5–8 triệu` đoạn ngắn. Nếu `DataLoader` mở ngẫu nhiên từng file `.wav` rời trên ổ đĩa mạng (NFS / Ceph / S3), hệ điều hành tốn phần lớn thời gian gọi `open()/stat()` thay vì đọc dữ liệu audio — dẫn tới GPU utilization dao động `15–30%`.
+1. **Nghẽn I/O từ hàng triệu file nhỏ:** Một tập 10,000 giờ tiếng nói gồm khoảng `5–8 triệu` đoạn ngắn. Nếu `DataLoader` mở ngẫu nhiên từng file `.wav` rời trên ổ đĩa mạng (NFS / Ceph / S3), hệ điều hành tốn phần lớn thời gian gọi `open()/stat()` thay vì đọc dữ liệu audio - dẫn tới GPU utilization dao động `15–30%`.
 2. **Lãng phí padding & OOM do phân phối độ dài đuôi dài (heavy-tailed):** Trong dữ liệu thật, đa số câu dài `3–7 giây`, nhưng vẫn rải rác câu dài `25–35 giây`. Khi dùng `batch_size = 32` cố định:
    - Mọi câu trong batch bị độn số 0 (*padding*) dài bằng câu dài nhất trong batch đó.
-   - Khi xui xẻo gom phải 1 câu `32s` vào batch `32` câu, GPU phải xử lý `32 × 32s = 1,024 giây` audio giả (trong khi lượng audio thật chỉ ~`170 giây`!) — vừa lãng phí `> 70%` FLOPs, vừa dễ vọt đỉnh VRAM gây `CUDA out of memory` giữa epoch 12!
+   - Khi xui xẻo gom phải 1 câu `32s` vào batch `32` câu, GPU phải xử lý `32 × 32s = 1,024 giây` audio giả (trong khi lượng audio thật chỉ ~`170 giây`!) - vừa lãng phí `> 70%` FLOPs, vừa dễ vọt đỉnh VRAM gây `CUDA out of memory` giữa epoch 12!
 
 ## 2. So sánh 3 kiến trúc Data Layer phổ biến
 
@@ -61,7 +61,7 @@ Trong `Lhotse` (Żelasko et al., 2021), dữ liệu không bị trộn chung và
 
 ## 3. Thực hành: Mô phỏng `Fixed Batch=32` vs `Lhotse DynamicBucketingSampler`
 
-Đoạn mã dưới đây tạo một tập `2,000` câu có phân phối độ dài log-normal giống thực tế (`0.8s – 32.0s`), rồi đo trực tiếp tỷ lệ padding waste và kích thước batch đỉnh (`peak_batch_padded_sec` — đại diện trực tiếp cho đỉnh VRAM!).
+Đoạn mã dưới đây tạo một tập `2,000` câu có phân phối độ dài log-normal giống thực tế (`0.8s – 32.0s`), rồi đo trực tiếp tỷ lệ padding waste và kích thước batch đỉnh (`peak_batch_padded_sec` - đại diện trực tiếp cho đỉnh VRAM!).
 
 ```{python}
 import numpy as np
@@ -159,7 +159,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 03)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 03)
 1. **Không bao giờ dùng `batch_size` cố định cho ASR:** luôn dùng `max_duration` + `DynamicBucketingSampler` (`16–30` buckets).
 2. **Đóng gói `.tar` shard (WebDataset / Lhotse Shar)** khi vượt quá `50,000` file để tránh nghẽn metadata hệ thống file.
 3. **Đảm bảo `num_shards >= 4 × num_gpus × num_workers`** khi chạy DDP nhiều GPU.
@@ -177,10 +177,10 @@ plt.show()
 2. Với `max_sec = 20.0`, `peak_batch_padded_sec` của `fixed batch_size = 32` giảm từ `~1,024s` xuống tối đa `32 × 20 = 640s`, nhưng padding waste vẫn cao hơn `~50%` so với mức `~3%` của Dynamic Bucketing.
 </details>
 
-**Bước tiếp theo:** Ta bước vào giải phẫu chi tiết từng bộ công cụ, bắt đầu với bộ công cụ số 1 cho streaming & edge: **[Module 04 — Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)](04-icefall-k2-zipformer.qmd)**.
+**Bước tiếp theo:** Ta bước vào giải phẫu chi tiết từng bộ công cụ, bắt đầu với bộ công cụ số 1 cho streaming & edge: **[Module 04: Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)](04-icefall-k2-zipformer.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
 - Żelasko, P., Povey, D., Trmal, J., & Khudanpur, S. (2021). *Lhotse: a speech data representation library for the modern deep learning ecosystem*. NeurIPS Data-Centric AI Workshop (arXiv:2110.12561).
-- NVIDIA NeMo Documentation — *ASR Datasets (`TarredAudioToBPEDataset` & Lhotse integration)*.
+- NVIDIA NeMo Documentation - *ASR Datasets (`TarredAudioToBPEDataset` & Lhotse integration)*.
 - WebDataset Official Documentation: <https://github.com/webdataset/webdataset>

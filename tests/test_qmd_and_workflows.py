@@ -76,6 +76,7 @@ def test_no_leaks_and_mermaid_and_antislop_hygiene() -> None:
         text = path.read_text(encoding="utf-8")
         assert "file://" not in text, f"file:// leak in {path.name}"
         assert "/Users/" not in text, f"/Users/ leak in {path.name}"
+        assert "\u2014" not in text, f"Em-dash found in {path.name}"
         for phrase in _BANNED_SLOP:
             assert phrase not in text, f"AI-slop phrase '{phrase}' in {path.name}"
         for m in _MERMAID_RE.findall(text):

@@ -1,5 +1,5 @@
 ---
-title: "Module 08 — Production Training Playbook, Debug & Bàn giao"
+title: "Module 08: Production Training Playbook, Debug & Bàn giao"
 subtitle: "Bảng xử lý sự cố NaN/OOM/không hội tụ, đánh giá WER/CER tiếng Việt chuẩn Unicode NFC, Fbank Parity & Training Readiness Gate"
 ---
 
@@ -56,7 +56,7 @@ refs = [
     "chuyển khoản năm triệu đồng cho nguyễn văn bình",
     "hệ thống nhận dạng giọng nói tiếng việt",
 ]
-# Giả lập bộ giải mã xuất tiếng Việt ở dạng NFD (tổ hợp dấu tách rời) — nhìn bằng mắt giống hệt!
+# Giả lập bộ giải mã xuất tiếng Việt ở dạng NFD (tổ hợp dấu tách rời) - nhìn bằng mắt giống hệt!
 hyps_nfd = [unicodedata.normalize("NFD", s) for s in refs]
 
 res_broken = compute_wer_cer(refs, hyps_nfd, normalize_nfc=False)
@@ -157,7 +157,7 @@ make gate
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 08)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 08)
 1. **80% lỗi WER tiếng Việt lúc đầu đến từ dữ liệu (nhiễu, NFD/NFC, nhãn lệch), không phải từ kiến trúc.**
 2. **Luôn chạy Fbank parity check** trên 1 file WAV giữa Python train và C++/Android inference trước khi xuất bản.
 3. **Checkpoint averaging + `BF16` + Dynamic Bucketing** là 3 thói quen giúp mọi lần train ổn định hơn ngay lập tức.
@@ -175,6 +175,6 @@ make gate
 
 ## 6. Tài liệu tham khảo
 
-- Unicode Consortium — *Unicode Standard Annex #15: Unicode Normalization Forms (NFC vs NFD)*.
-- `k2-fsa/icefall` & `k2-fsa/sherpa-onnx` — Official Training & Deployment Docs.
+- Unicode Consortium - *Unicode Standard Annex #15: Unicode Normalization Forms (NFC vs NFD)*.
+- `k2-fsa/icefall` & `k2-fsa/sherpa-onnx` - Official Training & Deployment Docs.
 - NVIDIA NeMo, WeNet, FunASR, Hugging Face `transformers`, & ESPnet Official Documentation.

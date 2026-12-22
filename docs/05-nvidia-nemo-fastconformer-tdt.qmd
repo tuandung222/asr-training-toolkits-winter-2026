@@ -1,5 +1,5 @@
 ---
-title: "Module 05 — NVIDIA NeMo: FastConformer & Parakeet TDT"
+title: "Module 05: NVIDIA NeMo: FastConformer & Parakeet TDT"
 subtitle: "Kiến trúc FastConformer 8× subsampling, Token-and-Duration Transducer (TDT), Hydra YAML config và mở rộng huấn luyện nhiều GPU"
 ---
 
@@ -165,7 +165,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 05)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 05)
 1. **FastConformer (`8×` subsampling)** giảm `4×` chi phí attention so với Conformer `4×`.
 2. **Parakeet TDT (`max_duration = 4`)** bỏ qua frame blank liên tiếp, tăng tốc decode rõ rệt trên server.
 3. **Bật `bf16-mixed`** trên GPU hỗ trợ `BF16` thay vì `fp16` để tránh tràn số ở lớp Softmax/CTC.
@@ -183,7 +183,7 @@ plt.show()
 2. Vì khoảng cách giữa hai token liên tiếp ngắn hơn khi nói nhanh, số chuỗi frame blank dài để nhảy qua (`jump = 4`) ít hơn nên TDT phải dừng lại phát token thường xuyên hơn; dù vậy vẫn giảm hơn `2×` số bước so với RNN-T chuẩn.
 </details>
 
-**Bước tiếp theo:** Tiếp tục sang **[Module 06 — WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)](06-wenet-u2-and-funasr.qmd)** để hiểu cơ chế Dynamic Chunk Attention Mask và giải mã không tự hồi quy (NAR).
+**Bước tiếp theo:** Tiếp tục sang **[Module 06: WeNet (U2/U2++) & FunASR (Paraformer / SenseVoice)](06-wenet-u2-and-funasr.qmd)** để hiểu cơ chế Dynamic Chunk Attention Mask và giải mã không tự hồi quy (NAR).
 
 ## 5. Tài liệu tham khảo
 

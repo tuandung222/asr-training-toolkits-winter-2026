@@ -1,5 +1,5 @@
 ---
-title: "Module 07 — Hugging Face `transformers` (Whisper / LoRA) & ESPnet"
+title: "Module 07: Hugging Face `transformers` (Whisper / LoRA) & ESPnet"
 subtitle: "Fine-tune Whisper/Wav2Vec2-BERT an toàn cho tiếng Việt (tránh lặp ảo giác), tính tham số LoRA và cách đọc recipe egs2 của ESPnet"
 ---
 
@@ -177,7 +177,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 07)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 07)
 1. **Dữ liệu `< 50–100h` & 1 GPU 24 GB:** dùng **LoRA (`r = 16`)** trên Whisper/Wav2Vec2-BERT, giữ `3–5%` mẫu im lặng để chống hallucination.
 2. **Đưa Whisper lên server production:** luôn gọi `merge_and_unload()` rồi chuyển sang **`faster-whisper` (CTranslate2)** kèm Silero VAD.
 3. **Đọc ESPnet `egs2`:** tập trung vào 2 tệp chính là `local/data.sh` (dữ liệu) và `conf/train_asr_*.yaml` (kiến trúc).
@@ -195,7 +195,7 @@ plt.show()
 2. AdamW mixed-precision cần lưu bản sao master weights `FP32` (`4 B`), gradient (`4 B`), và 2 moment `m, v` (`8 B`) ⇒ **`16 bytes / tham số`** ≈ **`23.1 GiB`** chỉ riêng cho tham số & optimizer, chưa tính activation và batch! LoRA `r=16` cắt phần này xuống còn `~0.16 GiB`.
 </details>
 
-**Bước tiếp theo:** Kết thúc khóa học với **[Module 08 — Production Training Playbook, Debug & Bàn giao](08-training-playbook-and-handoff.qmd)** — nơi tổng hợp quy trình xử lý sự cố thực tế và chạy fail-closed Training Gate.
+**Bước tiếp theo:** Kết thúc khóa học với **[Module 08: Production Training Playbook, Debug & Bàn giao](08-training-playbook-and-handoff.qmd)** - nơi tổng hợp quy trình xử lý sự cố thực tế và chạy fail-closed Training Gate.
 
 ## 5. Tài liệu tham khảo
 

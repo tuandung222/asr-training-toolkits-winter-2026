@@ -1,5 +1,5 @@
 ---
-title: "Module 02 — Đặc trưng & Hàm Loss cốt lõi: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT"
+title: "Module 02: Đặc trưng & Hàm Loss cốt lõi: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT"
 subtitle: "Từ sóng âm 16 kHz sang Log-Mel 80-bin, điều kiện T >= L_min chống NaN của CTC, tiết kiệm 16× VRAM của Pruned RNN-T và nhảy khung của TDT"
 ---
 
@@ -11,7 +11,7 @@ Dù bạn chọn `icefall`, `NeMo`, `WeNet` hay `ESPnet`, bên dưới lớp c�
 
 - Cách trích xuất **Log-Mel Filterbank 80-bin** (`25 ms` frame, `10 ms` hop, `preemphasis = 0.97`) và lý do lệch dù chỉ 1 tham số nhỏ giữa lúc train và lúc deploy sẽ làm WER tăng vọt.
 - Cơ chế **SpecAugment** (Park et al., 2019) che băng tần & che thời gian trực tiếp trên phổ.
-- Thuật toán **CTC Forward** (Graves et al., 2006) trên không gian log và **điều kiện bắt buộc $T \ge L_{\min}$** — nguyên nhân số 1 gây `loss = inf / NaN` khi train ASR.
+- Thuật toán **CTC Forward** (Graves et al., 2006) trên không gian log và **điều kiện bắt buộc $T \ge L_{\min}$** - nguyên nhân số 1 gây `loss = inf / NaN` khi train ASR.
 - Tại sao **RNN-T** đầy đủ nổ VRAM với tensor 4D `(B, T, U, V)`, cách **Pruned RNN-T** (Kuang et al., 2022) cắt giảm `> 16×` bộ nhớ, và cách **TDT** (Xu et al., ICML 2023) bỏ qua các frame `blank` để tăng tốc decode.
 :::
 
@@ -69,11 +69,11 @@ Chỉ riêng **1 tensor Joiner đầu ra** (chưa tính gradient backward và ac
 
 **Pruned RNN-T trong `k2` / `icefall` (Kuang et al., 2022)** giải quyết triệt để điểm nghẽn này bằng 2 bước:
 1. Dùng một phép chiếu tuyến tính rất nhẹ (*simple linear joiner*) để tính ma trận xác suất biên theo từng cặp $(t, u)$ và tìm cửa sổ hẹp chỉ gồm **`S_range = 5` token** có xác suất cao nhất tại mỗi thời điểm $t$.
-2. Chỉ chạy mạng Joiner đầy đủ và softmax trên tensor thu gọn **`(B, T, S_range, V)`** — cắt dung lượng từ **`5.94 GiB` xuống còn `0.37 GiB` (nhỏ hơn `16.2×`)** mà không làm giảm độ chính xác!
+2. Chỉ chạy mạng Joiner đầy đủ và softmax trên tensor thu gọn **`(B, T, S_range, V)`** - cắt dung lượng từ **`5.94 GiB` xuống còn `0.37 GiB` (nhỏ hơn `16.2×`)** mà không làm giảm độ chính xác!
 
-### 2.3 Token-and-Duration Transducer (TDT — NVIDIA NeMo / Parakeet)
+### 2.3 Token-and-Duration Transducer (TDT - NVIDIA NeMo / Parakeet)
 
-Trong RNN-T chuẩn, bộ giải mã phải bước qua từng frame một ($t \to t + 1$) ngay cả khi người nói đang kéo dài một nguyên âm hoặc im lặng — tốn $T + U$ bước gọi Joiner. **TDT (Xu et al., ICML 2023)** tách đầu ra Joiner thành hai nhánh song song: phân phối **token** và phân phối **duration** $d \in \{0, 1, 2, 3, 4\}$. Khi phát ra một token (hoặc blank) kèm dự đoán $d = 4$, bộ giải mã **nhảy cóc thẳng 4 frame**, giảm `2–4×` số bước gọi Joiner mà vẫn giữ nguyên độ chính xác của RNN-T.
+Trong RNN-T chuẩn, bộ giải mã phải bước qua từng frame một ($t \to t + 1$) ngay cả khi người nói đang kéo dài một nguyên âm hoặc im lặng - tốn $T + U$ bước gọi Joiner. **TDT (Xu et al., ICML 2023)** tách đầu ra Joiner thành hai nhánh song song: phân phối **token** và phân phối **duration** $d \in \{0, 1, 2, 3, 4\}$. Khi phát ra một token (hoặc blank) kèm dự đoán $d = 4$, bộ giải mã **nhảy cóc thẳng 4 frame**, giảm `2–4×` số bước gọi Joiner mà vẫn giữ nguyên độ chính xác của RNN-T.
 
 ::: {.callout-warning}
 ## Ba lỗi kỹ thuật hay gặp nhất ở tầng Feature & Loss
@@ -154,7 +154,7 @@ add_badge(ax2, f"U=80: giảm {mem['reduction_ratio']}× VRAM\n({mem['full_rnnt_
 style_axes(
     ax2,
     title="Bộ nhớ Joiner 4D: Full vs Pruned RNN-T",
-    subtitle="B=32 · T=300 · V=2,000 · FP32 — Pruned giữ VRAM phẳng theo U",
+    subtitle="B=32 · T=300 · V=2,000 · FP32 - Pruned giữ VRAM phẳng theo U",
     xlabel="Độ dài chuỗi nhãn mục tiêu U (tokens)",
     ylabel="Dung lượng tensor Joiner (MiB)",
 )
@@ -164,7 +164,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 02)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 02)
 1. **Kiểm tra điều kiện `T >= L_min`** trên toàn bộ manifest trước khi train CTC (đặc biệt với encoder `8×` subsampling).
 2. **Pruned RNN-T (`S_range = 5`)** giữ VRAM phẳng bất kể câu dài hay ngắn, giảm `> 16×` bộ nhớ Joiner.
 3. **TDT** vượt trội về tốc độ decode nhờ bỏ qua chuỗi frame `blank` liên tiếp (`2–4×` ít bước gọi Joiner hơn).
@@ -183,7 +183,7 @@ plt.show()
 2. Tăng đúng **`10×`** vì kích thước tensor tỷ lệ tuyến tính với $V$. ASR không cần từ vựng 50,000 như LLM; chọn BPE nhỏ (`500–2,000`) vừa giữ lớp Joiner/softmax nhẹ cho cả train lẫn edge INT8, vừa giúp mọi subword xuất hiện đủ nhiều lần trong tập train.
 </details>
 
-**Bước tiếp theo:** Đã nắm xong đặc trưng và hàm loss, sang **[Module 03 — Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing](03-data-layer-lhotse-webdataset.qmd)** để biết cách "cắt khúc và xếp rổ rau" cho GPU chạy hết công suất mà không OOM.
+**Bước tiếp theo:** Đã nắm xong đặc trưng và hàm loss, sang **[Module 03: Data Layer quy mô lớn: Lhotse, WebDataset & Dynamic Bucketing](03-data-layer-lhotse-webdataset.qmd)** để biết cách "cắt khúc và xếp rổ rau" cho GPU chạy hết công suất mà không OOM.
 
 ## 5. Tài liệu tham khảo
 

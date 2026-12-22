@@ -9,7 +9,7 @@ project:
     - glossary.qmd
 
 website:
-  title: "ASR Training Toolkits — Từ Bó Rau Đến Mô Hình Production"
+  title: "ASR Training Toolkits - Từ Bó Rau Đến Mô Hình Production"
   site-url: "https://tuandung222.github.io/asr-training-toolkits-winter-2026/"
   repo-url: "https://github.com/tuandung222/asr-training-toolkits-winter-2026"
   repo-actions: [source, issue]

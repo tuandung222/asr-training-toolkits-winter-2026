@@ -1,5 +1,5 @@
 ---
-title: "Module 01 — Bản đồ ASR Training Toolkits & Triết lý Bó Rau"
+title: "Module 01: Bản đồ ASR Training Toolkits & Triết lý Bó Rau"
 subtitle: "So sánh thực tế 6 bộ công cụ (icefall/k2/lhotse, NVIDIA NeMo, WeNet, FunASR, Hugging Face, ESPnet) theo dữ liệu, hàm loss và đích triển khai"
 ---
 
@@ -14,12 +14,12 @@ subtitle: "So sánh thực tế 6 bộ công cụ (icefall/k2/lhotse, NVIDIA NeM
 
 ## 1. Triết lý "Speech Processing như bó rau"
 
-Nhiều kỹ sư ML bước từ NLP văn bản sang ASR thường chọn ngay một model đang hot trên GitHub (ví dụ Whisper hay Zipformer), tải về vài trăm giờ audio rồi bấm train — và bất ngờ khi WER dừng ở mức cao, loss nổ `NaN`, hoặc GPU chạy 20% công suất vì chờ đọc đĩa.
+Nhiều kỹ sư ML bước từ NLP văn bản sang ASR thường chọn ngay một model đang hot trên GitHub (ví dụ Whisper hay Zipformer), tải về vài trăm giờ audio rồi bấm train - và bất ngờ khi WER dừng ở mức cao, loss nổ `NaN`, hoặc GPU chạy 20% công suất vì chờ đọc đĩa.
 
 Cách nhìn đúng và thực tế nhất về pipeline ASR giống như **mua một bó rau ngoài chợ về nấu ăn**:
 
-1. **Nhặt rau và rửa sạch (Data Curation):** Dữ liệu âm thanh thực tế luôn lẫn lá úa và bùn đất — clip im lặng hoàn toàn, clip vỡ tiếng (clipping), đoạn nhạc nền không có giọng nói, transcript lệch với audio hoặc trộn lẫn bảng mã tiếng Việt NFD/NFC. Bó rau chưa nhặt sạch thì bỏ vào nồi đắt tiền đến mấy nấu ra vẫn hỏng. Phần sơ chế này được xử lý trọn vẹn ở repo tiền đề [Speech Data Engineering Foundations](https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/).
-2. **Cắt khúc và xếp rổ đều (Bucketing & Sharding):** Một tập audio thật chứa lẫn lộn câu 0.6 giây và câu 32 giây. Nếu bỏ chung vào một mẻ cố định (`batch_size = 32`), 31 câu ngắn phải độn thêm số 0 (*padding*) dài bằng câu 32 giây — lãng phí tới `60–70%` phép tính GPU và dễ gây tràn bộ nhớ (`OOM`).
+1. **Nhặt rau và rửa sạch (Data Curation):** Dữ liệu âm thanh thực tế luôn lẫn lá úa và bùn đất - clip im lặng hoàn toàn, clip vỡ tiếng (clipping), đoạn nhạc nền không có giọng nói, transcript lệch với audio hoặc trộn lẫn bảng mã tiếng Việt NFD/NFC. Bó rau chưa nhặt sạch thì bỏ vào nồi đắt tiền đến mấy nấu ra vẫn hỏng. Phần sơ chế này được xử lý trọn vẹn ở repo tiền đề [Speech Data Engineering Foundations](https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/).
+2. **Cắt khúc và xếp rổ đều (Bucketing & Sharding):** Một tập audio thật chứa lẫn lộn câu 0.6 giây và câu 32 giây. Nếu bỏ chung vào một mẻ cố định (`batch_size = 32`), 31 câu ngắn phải độn thêm số 0 (*padding*) dài bằng câu 32 giây - lãng phí tới `60–70%` phép tính GPU và dễ gây tràn bộ nhớ (`OOM`).
 3. **Chọn đúng nồi và bếp (Training Toolkit):** Không có một bộ công cụ duy nhất thắng mọi bài toán. Chọn sai toolkit khiến bạn tốn nhiều tháng tự viết lại phần export streaming hoặc phải sửa sâu mã nguồn C++/CUDA.
 4. **Canh lửa và nếm thử (Training Stability & Eval):** Kiểm soát điều kiện độ dài `T >= L_min` của CTC, dùng `BF16` + gradient clipping, rồi đo WER/CER trên văn bản đã chuẩn hóa **Unicode NFC** và đối chiếu khớp 100% bộ trích đặc trưng trước khi bàn giao sang hệ thống triển khai [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/).
 
@@ -170,7 +170,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 01)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 01)
 1. **Dữ liệu quyết định trần chất lượng:** Nhặt sạch audio & chuẩn hóa tiếng Việt NFC trước khi so sánh kiến trúc.
 2. **Chọn toolkit ngược từ đích deploy:** Edge/Android → **`icefall` → `sherpa-onnx`**; Server NVIDIA lớn → **NeMo (Parakeet TDT)**; Fine-tune nhanh ít dữ liệu → **Hugging Face `transformers`**.
 3. **Không dùng `fairseq` hay Kaldi C++ cũ** cho dự án mới.
@@ -188,12 +188,12 @@ plt.show()
 2. Khi ràng buộc là **streaming on-device `< 80 MB`**, Whisper không phù hợp. Hãy dùng **`icefall` (`k2` + `lhotse`)** fine-tune từ một checkpoint Zipformer/Gipformer streaming tiếng Việt rồi xuất INT8 ONNX sang **`sherpa-onnx`**.
 </details>
 
-**Bước tiếp theo:** Trước khi mổ xẻ từng toolkit, ta cần nắm chắc 4 viên gạch toán học mà mọi toolkit đều dùng chung ở **[Module 02 — Đặc trưng & Hàm Loss: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT](02-features-losses-ctc-rnnt-tdt.qmd)**.
+**Bước tiếp theo:** Trước khi mổ xẻ từng toolkit, ta cần nắm chắc 4 viên gạch toán học mà mọi toolkit đều dùng chung ở **[Module 02: Đặc trưng & Hàm Loss: Fbank, SpecAugment, CTC, Pruned RNN-T & TDT](02-features-losses-ctc-rnnt-tdt.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
-- `k2-fsa/icefall` — Official repository & ONNX export docs: <https://github.com/k2-fsa/icefall>
-- NVIDIA NeMo ASR Documentation — FastConformer & Parakeet TDT: <https://docs.nvidia.com/deeplearning/nemo/user-guide/docs/en/main/asr/models.html>
+- `k2-fsa/icefall` - Official repository & ONNX export docs: <https://github.com/k2-fsa/icefall>
+- NVIDIA NeMo ASR Documentation - FastConformer & Parakeet TDT: <https://docs.nvidia.com/deeplearning/nemo/user-guide/docs/en/main/asr/models.html>
 - Yao, Z., et al. (2021). *WeNet: Production Oriented Streaming and Non-streaming End-to-End Speech Recognition Toolkit*. Interspeech 2021 (arXiv:2102.01547).
 - Gao, Z., et al. (2022). *Paraformer: Fast and Accurate Parallel Transformer for Non-autoregressive Speech Recognition*. Interspeech 2022 (arXiv:2206.08317).
 - Watanabe, S., et al. (2018). *ESPnet: End-to-End Speech Processing Toolkit*. Interspeech 2018.

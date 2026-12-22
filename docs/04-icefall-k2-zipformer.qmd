@@ -1,5 +1,5 @@
 ---
-title: "Module 04 — Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)"
+title: "Module 04: Next-gen Kaldi: `icefall` + `k2` + `lhotse` (Zipformer)"
 subtitle: "Giải phẫu recipe pruned_transducer_stateless7, cơ chế Zipformer đa tỷ lệ khung hình, train.py và xuất thẳng ONNX sang sherpa-onnx"
 ---
 
@@ -7,7 +7,7 @@ subtitle: "Giải phẫu recipe pruned_transducer_stateless7, cơ chế Zipforme
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Hiểu vai trò tách bạch của bộ ba **`lhotse`** (dữ liệu) + **`k2`** (loss/FST/Pruned RNN-T CUDA) + **`icefall`** (recipe huấn luyện) — và lý do đây là lộ trình thực chiến nhất khi đích đến là **Android / iOS / C++ (`sherpa-onnx`)**.
+- Hiểu vai trò tách bạch của bộ ba **`lhotse`** (dữ liệu) + **`k2`** (loss/FST/Pruned RNN-T CUDA) + **`icefall`** (recipe huấn luyện) - và lý do đây là lộ trình thực chiến nhất khi đích đến là **Android / iOS / C++ (`sherpa-onnx`)**.
 - Nắm cấu trúc **Zipformer** (Yao et al., ICLR 2024): kiến trúc chữ U hạ mẫu nhiều tầng (`50 → 25 → 12.5 → 6.25 Hz`), stateless prediction network, và cơ chế **streaming chunk + left context**.
 - Đọc hiểu và áp dụng được các lệnh thật của `icefall`: chuẩn bị manifest Lhotse, chạy `train.py`, averaging checkpoint, và xuất `encoder.onnx` / `decoder.onnx` / `joiner.onnx` bằng `export-onnx.py`.
 :::
@@ -67,7 +67,7 @@ Các lệnh dưới đây bám sát cấu trúc chính thức của `egs/librisp
 - `--causal 1`: bật chế độ nhân quả (chỉ dùng causal convolution & chunked attention) để model có thể chạy streaming.
 - `--chunk-size "16,32,64,-1"`: trong lúc train, mỗi batch chọn ngẫu nhiên độ rộng chunk (tính theo frame `50 Hz`, tức `16` frame = `320 ms`, `32` frame = `640 ms`, `-1` = toàn câu offline). Nhờ đó **1 model duy nhất** có thể chọn độ trễ chunk linh hoạt lúc export!
 - `--avg 10` (`--use-averaged-model 1`): lấy trung bình trọng số của 10 epoch cuối (hoặc EMA averaged model). Trong thực tế ASR, bước này thường giúp giảm thêm **`0.2–0.5%` WER miễn phí** mà không tăng thời gian inference.
-- Sau khi `export-onnx.py` chạy xong, ta thu được `encoder.onnx`, `decoder.onnx`, `joiner.onnx` + `tokens.txt` — nạp thẳng vào `sherpa_onnx.OnlineRecognizer.from_transducer(...)` (xem repo [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/)).
+- Sau khi `export-onnx.py` chạy xong, ta thu được `encoder.onnx`, `decoder.onnx`, `joiner.onnx` + `tokens.txt` - nạp thẳng vào `sherpa_onnx.OnlineRecognizer.from_transducer(...)` (xem repo [Edge Streaming ASR](https://tuandung222.github.io/edge-streaming-asr-winter-2026/)).
 
 ::: {.callout-warning}
 ## Ba bẫy thực tế khi làm việc với `icefall` / `k2`
@@ -165,7 +165,7 @@ for xi, fv, pv in zip(xv, full_v, pruned_v, strict=True):
 style_axes(
     ax2,
     title="VRAM Joiner theo kích thước BPE (thang log)",
-    subtitle="B=32 · T=300 · U=80 · FP32 — Pruned cắt đều > 16× ở mọi mức V",
+    subtitle="B=32 · T=300 · U=80 · FP32 - Pruned cắt đều > 16× ở mọi mức V",
     ylabel="Dung lượng Joiner (MiB, log)",
     grid_axis="y",
 )
@@ -175,7 +175,7 @@ plt.show()
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 04)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 04)
 1. **Dùng `--chunk-size "16,32,64,-1"` kèm `--causal 1`** để 1 checkpoint duy nhất hỗ trợ nhiều mức độ trễ khi export.
 2. **Luôn average checkpoint (`--avg 5..15`)** trước khi chạy `export-onnx.py`.
 3. **Chọn `vocab_size = 500–2,000` BPE** cho tiếng Việt để giữ `decoder.onnx` và `joiner.onnx` gọn nhẹ trên mobile.
@@ -193,7 +193,7 @@ plt.show()
 2. `16` frame ở `50 Hz` = `320 ms` ⇒ mỗi giây gọi `encoder.onnx` khoảng `1000 / 320 = 3.125` lần.
 </details>
 
-**Bước tiếp theo:** Nếu bài toán của bạn chạy trên cụm GPU NVIDIA quy mô lớn và cần tốc độ decode server cực nhanh, hãy chuyển sang **[Module 05 — NVIDIA NeMo: FastConformer & Parakeet TDT](05-nvidia-nemo-fastconformer-tdt.qmd)**.
+**Bước tiếp theo:** Nếu bài toán của bạn chạy trên cụm GPU NVIDIA quy mô lớn và cần tốc độ decode server cực nhanh, hãy chuyển sang **[Module 05: NVIDIA NeMo: FastConformer & Parakeet TDT](05-nvidia-nemo-fastconformer-tdt.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
